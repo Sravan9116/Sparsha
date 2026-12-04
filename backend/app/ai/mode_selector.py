@@ -51,8 +51,8 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         "quiet",
         re.compile(
             r"("
-            r"\bi\s+don'?t\s+want\s+to\s+(talk|discuss(\s+it)?)\b|"
-            r"\bdon'?t\s+want\s+to\s+(talk|discuss(\s+it)?)\b|"
+            r"\b(i\s+)?(don'?t|do\s+not)\s+want\s+to\s+(talk|discuss(\s+it)?|chat)(\s+about\s+it)?\b|"
+            r"\bprefer\s+not\s+to\s+talk\b|"
             r"\bleave\s+me\s+alone\b|"
             r"\bneed\s+(some\s+)?space\b|"
             r"\bwant\s+(some\s+)?space\b|"
@@ -96,14 +96,10 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         "guidance",
         re.compile(
             r"("
-            r"\bi\s+need\s+advice\b|"
-            r"\bneed\s+advice\b|"
-            r"\bgive\s+me\s+advice\b|"
-            r"\bwant\s+(some\s+)?advice\b|"
-            r"\bi\s+want\s+a\s+solution\b|"
-            r"\bwant\s+a\s+solution\b|"
+            r"\b(i\s+)?(need|want|give\s+me)\s+(some\s+)?advice\b|"
+            r"\b(i\s+)?(need|want|give\s+me)\s+(a\s+)?solution\b|"
             r"\bwhat\s+should\s+i\s+do\b|"
-            r"\bhelp\s+me\s+(fix|solve)\b|"
+            r"\bhelp\s+me\s+(fix|solve|decide|figure)\b|"
             r"సలహా\s*కావాలి|"
             r"పరిష్కారం\s*చెప్పు|"
             r"ఏం\s*చేయాలి|"
@@ -154,9 +150,10 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 COMFORT_CUE_PATTERN = re.compile(
     r"("
     r"\b(terrible|awful|horrible|bad|rough|hard|exhausting|worst)\s+day\b|"
-    r"\b(not\s+feeling\s+(that\s+)?(much\s+)?(good|well|okay|ok|great))\b|"
-    r"\bfeeling\s+(sad|down|lonely|overwhelmed|stressed|anxious|tired|hurt|low|upset|bad)\b|"
-    r"\bi'?m\s+(so\s+)?(sad|stressed|overwhelmed|heartbroken|exhausted|lonely|upset)\b|"
+    r"\bnot\s+having\s+a\s+good\s+day\b|"
+    r"\b(not\s+feeling\s+(that\s+)?(much\s+)?(very\s+)?(good|well|okay|ok|great))\b|"
+    r"\bfeeling\s+(really\s+|so\s+|very\s+)?(sad|down|lonely|overwhelmed|stressed|anxious|tired|hurt|low|upset|bad|awful)\b|"
+    r"\bi'?m\s+(so\s+|really\s+)?(sad|stressed|overwhelmed|heartbroken|exhausted|lonely|upset|not\s+feeling\s+good)\b|"
     r"\bwent\s+badly\b|"
     r"\bhurting\b|"
     r"\bcried\b|"

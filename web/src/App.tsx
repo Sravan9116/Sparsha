@@ -7,7 +7,12 @@ import {
   useLocation,
   useNavigate,
 } from 'react-router-dom';
-import { ApiError, registerUnauthorizedHandler, sparshaApi } from './api/client';
+import {
+  ApiError,
+  friendlyApiError,
+  registerUnauthorizedHandler,
+  sparshaApi,
+} from './api/client';
 import { AuthProvider, useAuth } from './auth/supabase';
 import { DashboardShell } from './components/DashboardShell';
 import {
@@ -23,7 +28,7 @@ import { InsightsScreen } from './screens/InsightsScreen';
 import { PlayfulScreen } from './screens/PlayfulScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { TasksScreen } from './screens/TasksScreen';
-import { useSpeech } from './speech/useSpeech';
+import { useSpeech, type VoiceState } from './speech/useSpeech';
 import type {
   ChatMessage,
   CrisisResource,
@@ -42,6 +47,29 @@ import type {
 
 const PROTECTED_NOTICE = 'Please sign in or create an account to continue.';
 const GUEST_PREF_KEY = 'sparsha_guest_prefs_v1';
+const VOICE_FLOW_KEY = 'sparsha_voice_flow_v1';
+
+interface VoiceFlowPrefs {
+  continuousVoice: boolean;
+  silenceTimeoutMs: number;
+}
+
+function loadVoiceFlowPrefs(): VoiceFlowPrefs {
+  try {
+    const raw = window.sessionStorage.getItem(VOICE_FLOW_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const silence = Number(parsed.silenceTimeoutMs);
+      return {
+        continuousVoice: parsed.continuousVoice !== false,
+        silenceTimeoutMs: [0, 2000, 3000, 4500].includes(silence) ? silence : 3000,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { continuousVoice: true, silenceTimeoutMs: 3000 };
+}
 
 interface GuestPrefs {
   languageMode: LanguageMode;
@@ -125,6 +153,7 @@ const SparshaRoutes: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const initialGuest = useRef<GuestPrefs>(loadGuestPrefs()).current;
+  const initialVoiceFlow = useRef<VoiceFlowPrefs>(loadVoiceFlowPrefs()).current;
 
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [language, setLanguage] = useState<Language>(
@@ -135,6 +164,12 @@ const SparshaRoutes: React.FC = () => {
   const [speechRate, setSpeechRate] = useState<number>(initialGuest.speechRate);
   const [responseLength, setResponseLength] = useState<ResponseLength>(
     initialGuest.responseLength
+  );
+  const [continuousVoice, setContinuousVoice] = useState<boolean>(
+    initialVoiceFlow.continuousVoice
+  );
+  const [silenceTimeoutMs, setSilenceTimeoutMs] = useState<number>(
+    initialVoiceFlow.silenceTimeoutMs
   );
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [humorEnabled, setHumorEnabled] = useState<boolean>(true);
@@ -153,6 +188,7 @@ const SparshaRoutes: React.FC = () => {
   const [voiceDraftPending, setVoiceDraftPending] = useState<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [failedPayload, setFailedPayload] = useState<{
     text: string;
     inputType: 'voice' | 'text';
@@ -171,6 +207,21 @@ const SparshaRoutes: React.FC = () => {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
+  const submitMessageRef = useRef<
+    ((
+      textToSend: string,
+      inputType: 'voice' | 'text',
+      overrideLangMode?: LanguageMode,
+      forcedSessionId?: string
+    ) => Promise<void>) | null
+  >(null);
+  const locationPathRef = useRef<string>(location.pathname);
+  locationPathRef.current = location.pathname;
+  const languageModeRef = useRef<LanguageMode>(languageMode);
+  languageModeRef.current = languageMode;
+  const accessTokenRef = useRef<string | null>(accessToken);
+  accessTokenRef.current = accessToken;
+
   const speech = useSpeech({
     language,
     languageMode,
@@ -178,7 +229,38 @@ const SparshaRoutes: React.FC = () => {
     speechRate,
     accessToken,
     initialMuted: !soundEnabled,
+    silenceTimeoutMs,
+    continuousMode: continuousVoice,
+    onTranscriptChange: (transcript) => {
+      setDraftText(transcript);
+      setVoiceDraftPending(transcript.trim().length > 0);
+    },
+    onSilenceAutoSend: (finalText) => {
+      const cleaned = finalText.trim();
+      if (!cleaned) return;
+      if (!accessTokenRef.current) {
+        navigate('/signin', {
+          state: { from: '/chat', authNotice: PROTECTED_NOTICE, pendingPrompt: cleaned },
+        });
+        return;
+      }
+      if (locationPathRef.current !== '/chat') {
+        navigate('/chat');
+      }
+      void submitMessageRef.current?.(cleaned, 'voice', languageModeRef.current);
+    },
   });
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        VOICE_FLOW_KEY,
+        JSON.stringify({ continuousVoice, silenceTimeoutMs })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [continuousVoice, silenceTimeoutMs]);
 
   const consumedPromptRef = useRef<string | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
@@ -329,8 +411,20 @@ const SparshaRoutes: React.FC = () => {
     sid: string;
   }> => {
     if (!accessToken) {
-      throw new ApiError(PROTECTED_NOTICE, 401);
+      throw new ApiError(PROTECTED_NOTICE, 401, 'auth_required');
     }
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    speech.stopAllVoice();
+    speech.syncCommittedDraft('');
+    setSending(false);
+    setDraftText('');
+    setVoiceDraftPending(false);
+    setErrorBanner(null);
+    setErrorCode(null);
+    setFailedPayload(null);
+    setCurrentGame(null);
+
     const activeLang = overrideLang || (languageMode === 'te' ? 'te' : language);
     const created = await sparshaApi.createSession(accessToken, activeLang, humorEnabled);
     setSessionId(created.session_id);
@@ -359,7 +453,7 @@ const SparshaRoutes: React.FC = () => {
     sid: string;
   }> => {
     if (!accessToken) {
-      throw new ApiError(PROTECTED_NOTICE, 401);
+      throw new ApiError(PROTECTED_NOTICE, 401, 'auth_required');
     }
     if (sessionId) return { token: accessToken, sid: sessionId };
     return createFreshSession(overrideLang);
@@ -375,12 +469,17 @@ const SparshaRoutes: React.FC = () => {
     if (!cleaned) return;
 
     chatAbortRef.current?.abort();
-    speech.stopSpeaking();
+    const shouldResumeVoice = inputType === 'voice' && continuousVoice && !speech.voiceMuted;
+    speech.stopSpeaking(false);
+    speech.markAutoResumeAfterTurn(shouldResumeVoice);
+    speech.setVoicePhase('SENDING_TO_BACKEND');
+    speech.syncCommittedDraft('');
 
     const controller = new AbortController();
     chatAbortRef.current = controller;
 
     setErrorBanner(null);
+    setErrorCode(null);
     setFailedPayload(null);
     setSending(true);
 
@@ -456,10 +555,13 @@ const SparshaRoutes: React.FC = () => {
             setMode(meta.mode);
             if (meta.stop_voice || meta.mode === 'QUIET') {
               streamMutedForQuiet = true;
-              speech.stopSpeaking();
-            } else if (!speech.voiceMuted) {
-              streamStartedSpeech = true;
-              speech.beginStreamSpeech(streamBotId, meta.language_used || activeLangMode);
+              speech.stopAllVoice();
+            } else {
+              speech.setVoicePhase('RECEIVING_RESPONSE');
+              if (!speech.voiceMuted) {
+                streamStartedSpeech = true;
+                speech.beginStreamSpeech(streamBotId, meta.language_used || activeLangMode);
+              }
             }
           },
           onDelta: (delta) => {
@@ -474,7 +576,7 @@ const SparshaRoutes: React.FC = () => {
           },
           onReplace: (fullText) => {
             appendOrUpdateBotBubble(fullText, true);
-            speech.stopSpeaking();
+            speech.stopSpeaking(shouldResumeVoice && !streamMutedForQuiet);
             streamStartedSpeech = false;
           },
           onDone: (res) => {
@@ -525,28 +627,35 @@ const SparshaRoutes: React.FC = () => {
               .catch(() => {});
 
             if (res.stop_voice || res.mode === 'QUIET') {
-              speech.stopSpeaking();
+              speech.stopAllVoice();
             } else if (streamStartedSpeech) {
               speech.finishStreamSpeech(res.language_used || activeLangMode);
             } else if (!speech.voiceMuted) {
-              speech.speakText(res.reply, streamBotId, res.language_used || activeLangMode);
+              speech.speakText(
+                res.reply,
+                streamBotId,
+                res.language_used || activeLangMode,
+                undefined,
+                undefined,
+                shouldResumeVoice
+              );
+            } else {
+              speech.setVoicePhase('IDLE');
             }
           },
         }
       );
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
-      speech.stopSpeaking();
+      speech.stopAllVoice();
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId && m.id !== streamBotId));
       setDraftText(cleaned);
+      speech.syncCommittedDraft(cleaned);
+      setVoiceDraftPending(inputType === 'voice');
       setFailedPayload({ text: cleaned, inputType, langMode: activeLangMode });
-      const msg =
-        err instanceof ApiError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : 'Could not get a response from Sparsha AI.';
-      setErrorBanner(msg);
+      const friendly = friendlyApiError(err);
+      setErrorBanner(friendly.message);
+      setErrorCode(friendly.errorCode || null);
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
@@ -554,6 +663,7 @@ const SparshaRoutes: React.FC = () => {
       setSending(false);
     }
   };
+  submitMessageRef.current = submitMessage;
 
   useEffect(() => {
     const navState = location.state as { pendingPrompt?: string } | null;
@@ -589,17 +699,21 @@ const SparshaRoutes: React.FC = () => {
       speech.stopListening();
       return;
     }
-    speech.stopSpeaking();
+    if (speech.isSpeaking) {
+      // Immediate barge-in stops Sparsha's audio before opening mic
+      speech.stopSpeaking(false);
+    }
+    setErrorBanner(null);
+    setErrorCode(null);
     if (!stayOnCurrentRoute) {
       navigate('/chat');
     }
     void ensureSession().catch((err) => {
-      setErrorBanner(err instanceof Error ? err.message : 'Session error');
+      const friendly = friendlyApiError(err);
+      setErrorBanner(friendly.message);
+      setErrorCode(friendly.errorCode || null);
     });
-    speech.startListening((transcript) => {
-      setDraftText(transcript);
-      setVoiceDraftPending(true);
-    });
+    void speech.startListening(draftText);
   };
 
   const handleTypeInstead = async () => {
@@ -652,6 +766,18 @@ const SparshaRoutes: React.FC = () => {
       requireLoginRedirect('/chat');
       return;
     }
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    speech.stopAllVoice();
+    speech.syncCommittedDraft('');
+    setSending(false);
+    setDraftText('');
+    setVoiceDraftPending(false);
+    setErrorBanner(null);
+    setErrorCode(null);
+    setFailedPayload(null);
+    setCurrentGame(null);
+
     try {
       const history = await sparshaApi.getSessionMessages(accessToken, targetSessionId);
       setSessionId(history.session_id);
@@ -669,7 +795,9 @@ const SparshaRoutes: React.FC = () => {
       );
       navigate('/chat');
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Could not load conversation.');
+      const friendly = friendlyApiError(err);
+      setErrorBanner(friendly.message);
+      setErrorCode(friendly.errorCode || null);
     }
   };
 
@@ -750,7 +878,15 @@ const SparshaRoutes: React.FC = () => {
     const list = await sparshaApi.listSessions(accessToken).catch(() => null);
     if (list) setRecentSessions(list.sessions);
     if (sessionId === targetSid) {
-      speech.stopSpeaking();
+      chatAbortRef.current?.abort();
+      chatAbortRef.current = null;
+      speech.stopAllVoice();
+      speech.syncCommittedDraft('');
+      setDraftText('');
+      setVoiceDraftPending(false);
+      setErrorBanner(null);
+      setErrorCode(null);
+      setFailedPayload(null);
       setSessionId(null);
       setMessages([]);
       setMode('LISTENING');
@@ -765,7 +901,15 @@ const SparshaRoutes: React.FC = () => {
     if (accessToken) {
       await sparshaApi.deleteAllMyData(accessToken);
     }
-    speech.stopSpeaking();
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    speech.stopAllVoice();
+    speech.syncCommittedDraft('');
+    setDraftText('');
+    setVoiceDraftPending(false);
+    setErrorBanner(null);
+    setErrorCode(null);
+    setFailedPayload(null);
     setSessionId(null);
     setMessages([]);
     setRecentSessions([]);
@@ -779,8 +923,14 @@ const SparshaRoutes: React.FC = () => {
 
   const handleSignOut = async () => {
     chatAbortRef.current?.abort();
-    speech.stopSpeaking();
-    speech.stopListening();
+    chatAbortRef.current = null;
+    speech.stopAllVoice();
+    speech.syncCommittedDraft('');
+    setDraftText('');
+    setVoiceDraftPending(false);
+    setErrorBanner(null);
+    setErrorCode(null);
+    setFailedPayload(null);
     await signOut();
     setSessionId(null);
     setMessages([]);
@@ -856,19 +1006,43 @@ const SparshaRoutes: React.FC = () => {
                 taskLogs={dashboardTaskLogs}
                 draftText={draftText}
                 voiceDraftPending={voiceDraftPending}
+                voiceState={speech.voiceState as VoiceState}
+                interimTranscript={speech.interimTranscript}
+                continuousVoice={continuousVoice}
+                continuousSupported={speech.continuousSupported}
+                silenceTimeoutMs={silenceTimeoutMs}
                 isListening={speech.isListening}
                 isSpeaking={speech.isSpeaking}
                 sending={sending}
                 recognitionSupported={speech.recognitionSupported}
                 speechError={speech.speechError}
                 errorBanner={errorBanner}
-                onDraftChange={(val) => setDraftText(val)}
+                errorCode={errorCode}
+                canRetry={Boolean(failedPayload)}
+                onRetryLast={() => {
+                  if (failedPayload) {
+                    void submitMessage(
+                      failedPayload.text,
+                      failedPayload.inputType,
+                      failedPayload.langMode
+                    );
+                  }
+                }}
+                onDraftChange={(val) => {
+                  setDraftText(val);
+                  speech.syncCommittedDraft(val);
+                  if (!val.trim()) setVoiceDraftPending(false);
+                }}
                 onClearDraft={() => {
                   setDraftText('');
                   setVoiceDraftPending(false);
+                  speech.syncCommittedDraft('');
                 }}
                 onSendFromHome={() => void handleSendFromHome()}
                 onToggleLanguageMode={(lm) => void handleChangeLanguageMode(lm)}
+                onToggleContinuousVoice={() => setContinuousVoice((v) => !v)}
+                onChangeSilenceTimeout={(ms) => setSilenceTimeoutMs(ms)}
+                onStopAllVoice={speech.stopAllVoice}
                 onSelectVoiceId={(vid) => setSelectedVoiceId(vid)}
                 onPreviewVoice={(vid, lang) => void speech.previewVoice(vid, lang)}
                 onStopPreview={speech.stopSpeaking}
@@ -905,16 +1079,27 @@ const SparshaRoutes: React.FC = () => {
               taskLogs={[]}
               draftText=""
               voiceDraftPending={false}
+              voiceState="IDLE"
+              interimTranscript=""
+              continuousVoice={continuousVoice}
+              continuousSupported={speech.continuousSupported}
+              silenceTimeoutMs={silenceTimeoutMs}
               isListening={false}
               isSpeaking={false}
               sending={false}
               recognitionSupported={speech.recognitionSupported}
               speechError={null}
               errorBanner={null}
+              errorCode={null}
+              canRetry={false}
+              onRetryLast={() => {}}
               onDraftChange={() => {}}
               onClearDraft={() => {}}
               onSendFromHome={() => {}}
               onToggleLanguageMode={(lm) => void handleChangeLanguageMode(lm)}
+              onToggleContinuousVoice={() => setContinuousVoice((v) => !v)}
+              onChangeSilenceTimeout={(ms) => setSilenceTimeoutMs(ms)}
+              onStopAllVoice={() => {}}
               onSelectVoiceId={(vid) => setSelectedVoiceId(vid)}
               onPreviewVoice={(vid, lang) => void speech.previewVoice(vid, lang)}
               onStopPreview={speech.stopSpeaking}
@@ -957,6 +1142,11 @@ const SparshaRoutes: React.FC = () => {
                 messages={messages}
                 draftText={draftText}
                 voiceDraftPending={voiceDraftPending}
+                voiceState={speech.voiceState as VoiceState}
+                interimTranscript={speech.interimTranscript}
+                continuousVoice={continuousVoice}
+                continuousSupported={speech.continuousSupported}
+                silenceTimeoutMs={silenceTimeoutMs}
                 isListening={speech.isListening}
                 speakingMessageId={speech.speakingMessageId}
                 synthesisSupported={speech.synthesisSupported}
@@ -965,15 +1155,21 @@ const SparshaRoutes: React.FC = () => {
                 speechError={speech.speechError}
                 sending={sending}
                 errorBanner={errorBanner}
+                errorCode={errorCode}
                 canRetry={Boolean(failedPayload)}
                 isOnline={isOnline}
                 showHelpCard={showHelpCard}
                 safetyLevel={safetyLevel}
                 crisisResources={crisisResources}
-                onDraftChange={(val) => setDraftText(val)}
+                onDraftChange={(val) => {
+                  setDraftText(val);
+                  speech.syncCommittedDraft(val);
+                  if (!val.trim()) setVoiceDraftPending(false);
+                }}
                 onClearDraft={() => {
                   setDraftText('');
                   setVoiceDraftPending(false);
+                  speech.syncCommittedDraft('');
                 }}
                 onSendMessage={() =>
                   void submitMessage(draftText, voiceDraftPending ? 'voice' : 'text')
@@ -988,6 +1184,9 @@ const SparshaRoutes: React.FC = () => {
                   }
                 }}
                 onToggleListen={() => handleToggleListen(true)}
+                onToggleContinuousVoice={() => setContinuousVoice((v) => !v)}
+                onChangeSilenceTimeout={(ms) => setSilenceTimeoutMs(ms)}
+                onStopAllVoice={speech.stopAllVoice}
                 onToggleMute={() => {
                   const nextMuted = !speech.voiceMuted;
                   if (nextMuted) speech.stopSpeaking();

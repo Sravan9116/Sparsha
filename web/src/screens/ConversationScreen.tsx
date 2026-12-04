@@ -4,8 +4,10 @@ import {
   Mic,
   Plus,
   RefreshCw,
+  Repeat,
   Send,
   Square,
+  Timer,
   Trash2,
   Volume2,
   VolumeX,
@@ -17,6 +19,11 @@ import { GlowingOrb } from '../components/GlowingOrb';
 import { ModePill } from '../components/ModePill';
 import { SafetyCard } from '../components/SafetyCard';
 import { UI_STRINGS } from '../i18n/strings';
+import {
+  describeVoiceState,
+  VOICE_PAUSE_OPTIONS,
+  type VoiceState,
+} from '../speech/useSpeech';
 import type {
   ChatMessage,
   CrisisResource,
@@ -35,6 +42,11 @@ interface ConversationScreenProps {
   messages: ChatMessage[];
   draftText: string;
   voiceDraftPending: boolean;
+  voiceState: VoiceState;
+  interimTranscript: string;
+  continuousVoice: boolean;
+  continuousSupported: boolean;
+  silenceTimeoutMs: number;
   isListening: boolean;
   speakingMessageId: string | null;
   synthesisSupported: boolean;
@@ -43,6 +55,7 @@ interface ConversationScreenProps {
   speechError: string | null;
   sending: boolean;
   errorBanner: string | null;
+  errorCode: string | null;
   canRetry: boolean;
   isOnline: boolean;
   showHelpCard: boolean;
@@ -53,6 +66,9 @@ interface ConversationScreenProps {
   onSendMessage: () => void;
   onRetryLast: () => void;
   onToggleListen: () => void;
+  onToggleContinuousVoice: () => void;
+  onChangeSilenceTimeout: (ms: number) => void;
+  onStopAllVoice: () => void;
   onToggleMute: () => void;
   onSpeakText: (text: string, messageId: string) => void;
   onStopSpeaking: () => void;
@@ -74,6 +90,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   messages,
   draftText,
   voiceDraftPending,
+  voiceState,
+  interimTranscript,
+  continuousVoice,
+  continuousSupported,
+  silenceTimeoutMs,
   isListening,
   speakingMessageId,
   synthesisSupported,
@@ -82,6 +103,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   speechError,
   sending,
   errorBanner,
+  errorCode,
   canRetry,
   isOnline,
   showHelpCard,
@@ -92,6 +114,9 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onSendMessage,
   onRetryLast,
   onToggleListen,
+  onToggleContinuousVoice,
+  onChangeSilenceTimeout,
+  onStopAllVoice,
   onToggleMute,
   onSpeakText,
   onStopSpeaking,
@@ -220,17 +245,77 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 humorEnabled={humorEnabled}
                 onSelectMode={onSwitchMode}
               />
+
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                  voiceState === 'LISTENING' || voiceState === 'TRANSCRIBING'
+                    ? 'border-rose bg-rose/25 text-burgundy'
+                    : voiceState === 'SPEAKING'
+                      ? 'border-sage bg-sage/30 text-espresso'
+                      : voiceState === 'SENDING_TO_BACKEND' || voiceState === 'RECEIVING_RESPONSE'
+                        ? 'border-latte bg-mocha/65 text-espresso'
+                        : 'border-latte/50 bg-ivory text-taupe'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    voiceState === 'IDLE' ? 'bg-taupe/60' : 'animate-pulse bg-burgundy'
+                  }`}
+                />
+                <span>{describeVoiceState(voiceState, language)}</span>
+              </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              {speakingMessageId && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {recognitionSupported && (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={continuousVoice}
+                    onClick={onToggleContinuousVoice}
+                    title={
+                      continuousSupported
+                        ? 'Automatically resume listening after Sparsha finishes speaking'
+                        : 'WebView pauses recover automatically while this is enabled'
+                    }
+                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                      continuousVoice
+                        ? 'border-burgundy/40 bg-mocha/45 text-burgundy'
+                        : 'border-latte/55 bg-ivory text-taupe hover:bg-mocha/30'
+                    }`}
+                  >
+                    <Repeat className="h-3 w-3" />
+                    <span className="hidden sm:inline">
+                      {continuousVoice ? 'Continuous' : 'One-turn'}
+                    </span>
+                  </button>
+
+                  <label className="inline-flex items-center gap-1 rounded-xl border border-latte/55 bg-ivory px-2 py-1 text-[11px] font-medium text-espresso">
+                    <Timer className="h-3 w-3 text-burgundy" />
+                    <select
+                      aria-label="Silence wait before auto-send"
+                      value={silenceTimeoutMs}
+                      onChange={(e) => onChangeSilenceTimeout(Number(e.target.value))}
+                      className="bg-transparent text-[11px] font-semibold text-espresso focus:outline-none"
+                    >
+                      {VOICE_PAUSE_OPTIONS.map((opt) => (
+                        <option key={opt.ms} value={opt.ms}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
+
+              {(speakingMessageId || voiceState !== 'IDLE') && (
                 <button
                   type="button"
-                  onClick={onStopSpeaking}
+                  onClick={onStopAllVoice}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-burgundy px-3 py-1.5 text-xs font-semibold text-ivory hover:bg-taupe"
                 >
                   <Square className="h-3 w-3 fill-ivory" />
-                  <span>{t.stopAudio}</span>
+                  <span>{speakingMessageId ? t.stopAudio : 'Stop Voice'}</span>
                 </button>
               )}
 
@@ -292,14 +377,23 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           )}
 
           {errorBanner && (
-            <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-rose bg-rose/15 px-4 py-2 text-xs font-medium text-burgundy">
-              <span>{errorBanner}</span>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose bg-rose/15 px-4 py-2.5 text-xs font-medium text-burgundy">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p>{errorBanner}</p>
+                {(errorCode === 'llm_not_configured' || errorCode === 'llm_auth_failed') && (
+                  <p className="text-[11px] text-espresso/80">
+                    Update <code className="rounded bg-white/80 px-1 py-0.5 font-mono">LLM_API_KEY</code> in{' '}
+                    <code className="rounded bg-white/80 px-1 py-0.5 font-mono">backend/.env</code>, restart the
+                    FastAPI server, then tap Retry.
+                  </p>
+                )}
+              </div>
               {canRetry && (
                 <button
                   type="button"
                   disabled={sending || !isOnline}
                   onClick={onRetryLast}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-burgundy px-3 py-1 text-[11px] font-semibold text-ivory hover:bg-taupe disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-burgundy px-3 py-1.5 text-[11px] font-semibold text-ivory hover:bg-taupe disabled:opacity-50"
                 >
                   <RefreshCw className="h-3 w-3" />
                   Retry
@@ -355,15 +449,29 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
           {/* Live Voice Listening Bar */}
           {isListening && (
             <div className="surface-cream mb-2.5 flex items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
-              <div className="flex items-center gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
                 <GlowingOrb
                   size="md"
                   isListening
                   onClick={onToggleListen}
                   ariaLabel="Stop recording"
                 />
-                <div>
-                  <p className="text-xs font-bold text-burgundy">{t.listeningHint}</p>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-bold text-burgundy">
+                      {describeVoiceState(voiceState, language)}
+                    </p>
+                    <span className="text-[11px] text-taupe">
+                      {silenceTimeoutMs > 0
+                        ? `• Auto-sends after ${silenceTimeoutMs / 1000}s silence`
+                        : '• Pauses keep building draft until you send'}
+                    </span>
+                  </div>
+                  {(interimTranscript || draftText) && (
+                    <p className="mt-0.5 truncate text-xs text-espresso/90">
+                      {interimTranscript || draftText}
+                    </p>
+                  )}
                   <div className="mt-1 flex items-center gap-1" aria-hidden="true">
                     <span className="h-3 w-1 animate-pulse rounded-full bg-burgundy/70" />
                     <span className="h-5 w-1 animate-pulse rounded-full bg-rose" />
@@ -374,8 +482,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               </div>
               <button
                 type="button"
-                onClick={onToggleListen}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-burgundy px-4 py-2 text-xs font-semibold text-ivory"
+                onClick={onStopAllVoice}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-burgundy px-4 py-2 text-xs font-semibold text-ivory"
               >
                 <Square className="h-3.5 w-3.5 fill-ivory" />
                 Stop

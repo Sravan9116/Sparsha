@@ -119,13 +119,13 @@ async def prepare_generation_inputs(
     llm_messages.append({"role": "user", "content": message})
 
     if response_length == "detailed" or user_detail:
-        max_tokens = 560
+        max_tokens = 600
     elif selection.is_factual_question or mode == "GUIDANCE":
-        max_tokens = 280
+        max_tokens = 360
     elif response_length == "balanced":
-        max_tokens = 220
+        max_tokens = 280
     else:
-        max_tokens = 120
+        max_tokens = 256
 
     return system_prompt, llm_messages, game_payload, max_tokens
 

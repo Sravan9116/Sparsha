@@ -2,6 +2,64 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { sparshaApi } from '../api/client';
 import type { Language, LanguageMode } from '../types/api';
 
+export type VoiceState =
+  | 'IDLE'
+  | 'REQUESTING_PERMISSION'
+  | 'LISTENING'
+  | 'PROCESSING_SPEECH'
+  | 'TRANSCRIBING'
+  | 'SENDING_TO_BACKEND'
+  | 'RECEIVING_RESPONSE'
+  | 'SPEAKING';
+
+export const VOICE_PAUSE_OPTIONS = [
+  { ms: 2000, label: '2s pause' },
+  { ms: 3000, label: '3s pause' },
+  { ms: 4500, label: '4.5s pause' },
+  { ms: 0, label: 'Manual' },
+] as const;
+
+export function describeVoiceState(state: VoiceState, language: Language): string {
+  if (language === 'te') {
+    switch (state) {
+      case 'REQUESTING_PERMISSION':
+        return 'మైక్ అనుమతి…';
+      case 'LISTENING':
+        return 'వింటున్నాను…';
+      case 'TRANSCRIBING':
+        return 'మాటలు రాస్తున్నాను…';
+      case 'PROCESSING_SPEECH':
+        return 'స్పీచ్ ప్రాసెస్…';
+      case 'SENDING_TO_BACKEND':
+        return 'పంపుతున్నాను…';
+      case 'RECEIVING_RESPONSE':
+        return 'సమాధానం వస్తోంది…';
+      case 'SPEAKING':
+        return 'మాట్లాడుతున్నాను…';
+      default:
+        return 'సిద్ధంగా ఉంది';
+    }
+  }
+  switch (state) {
+    case 'REQUESTING_PERMISSION':
+      return 'Mic permission…';
+    case 'LISTENING':
+      return 'Listening';
+    case 'TRANSCRIBING':
+      return 'Transcribing…';
+    case 'PROCESSING_SPEECH':
+      return 'Finalizing speech…';
+    case 'SENDING_TO_BACKEND':
+      return 'Sending…';
+    case 'RECEIVING_RESPONSE':
+      return 'Receiving reply…';
+    case 'SPEAKING':
+      return 'Speaking';
+    default:
+      return 'Idle — ready';
+  }
+}
+
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
 }
@@ -12,17 +70,21 @@ interface SpeechRecognitionResultLike {
 }
 
 interface SpeechRecognitionEventLike {
+  resultIndex?: number;
   results: ArrayLike<SpeechRecognitionResultLike>;
 }
 
 interface SpeechRecognitionErrorEventLike {
   error: string;
+  message?: string;
 }
 
 interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
+  maxAlternatives?: number;
+  onstart?: (() => void) | null;
   onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
   onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
@@ -47,6 +109,10 @@ export interface UseSpeechOptions {
   speechRate: number;
   accessToken: string | null;
   initialMuted?: boolean;
+  silenceTimeoutMs?: number;
+  continuousMode?: boolean;
+  onTranscriptChange?: (text: string) => void;
+  onSilenceAutoSend?: (finalText: string) => void;
 }
 
 function detectGenderFromVoiceId(voiceId: string): 'female' | 'male' {
@@ -70,7 +136,6 @@ function detectGenderFromVoiceId(voiceId: string): 'female' | 'male' {
 function splitSpeakableSegments(text: string): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
-  // Speak short replies in one single smooth neural pass without inter-chunk gaps
   if (trimmed.length <= 200) return [trimmed];
 
   const parts = trimmed
@@ -108,17 +173,19 @@ function pickBrowserFallbackVoice(
   return pool.find((v) => hint.test(v.name)) || pool[0];
 }
 
-export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
-  const opts: UseSpeechOptions =
-    typeof optionsOrLanguage === 'string'
-      ? {
-          language: optionsOrLanguage,
-          voiceId: 'en-IN-NeerjaExpressiveNeural',
-          speechRate: 1.0,
-          accessToken: null,
-        }
-      : optionsOrLanguage;
+function mergeTranscriptParts(base: string, addition: string): string {
+  const cleanBase = base.trim();
+  const cleanAdd = addition.trim();
+  if (!cleanBase) return cleanAdd;
+  if (!cleanAdd) return cleanBase;
+  // Avoid duplicating an identical trailing phrase on mobile/WebView recognition quirks
+  if (cleanAdd.length >= 4 && cleanBase.toLowerCase().endsWith(cleanAdd.toLowerCase())) {
+    return cleanBase;
+  }
+  return `${cleanBase} ${cleanAdd}`.replace(/\s+/g, ' ').trim();
+}
 
+export function useSpeech(options: UseSpeechOptions) {
   const {
     language,
     languageMode = language,
@@ -126,14 +193,19 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
     speechRate,
     accessToken,
     initialMuted = false,
-  } = opts;
+    silenceTimeoutMs = 3000,
+    continuousMode = true,
+    onTranscriptChange,
+    onSilenceAutoSend,
+  } = options;
 
-  const [isListening, setIsListening] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>('IDLE');
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const [voiceMuted, setVoiceMuted] = useState(initialMuted);
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+  const [interimTranscript, setInterimTranscript] = useState<string>('');
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -141,7 +213,52 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
   const abortControllersRef = useRef<Set<AbortController>>(new Set());
   const playbackEpochRef = useRef<number>(0);
 
-  // Streaming speech queue refs
+  // Voice intent, pause accumulation & loop-guard refs
+  const userIntentListeningRef = useRef<boolean>(false);
+  const resumeAfterTtsRef = useRef<boolean>(false);
+  const stopRequestedRef = useRef<boolean>(false);
+  const recognitionActiveRef = useRef<boolean>(false);
+  const committedTextRef = useRef<string>('');
+  const sessionFinalTextRef = useRef<string>('');
+  const interimTextRef = useRef<string>('');
+  const lastRecStartAtRef = useRef<number>(0);
+  const quickRestartFailuresRef = useRef<number>(0);
+  const restartTimerRef = useRef<number | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+
+  // Callback refs so long-lived recognition listeners always see latest props
+  const onTranscriptChangeRef = useRef(onTranscriptChange);
+  const onSilenceAutoSendRef = useRef(onSilenceAutoSend);
+  const continuousModeRef = useRef(continuousMode);
+  const silenceTimeoutMsRef = useRef(silenceTimeoutMs);
+  const languageRef = useRef(language);
+  const voiceStateRef = useRef<VoiceState>(voiceState);
+
+  useEffect(() => {
+    onTranscriptChangeRef.current = onTranscriptChange;
+  }, [onTranscriptChange]);
+
+  useEffect(() => {
+    onSilenceAutoSendRef.current = onSilenceAutoSend;
+  }, [onSilenceAutoSend]);
+
+  useEffect(() => {
+    continuousModeRef.current = continuousMode;
+  }, [continuousMode]);
+
+  useEffect(() => {
+    silenceTimeoutMsRef.current = silenceTimeoutMs;
+  }, [silenceTimeoutMs]);
+
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  useEffect(() => {
+    voiceStateRef.current = voiceState;
+  }, [voiceState]);
+
+  // Streaming TTS queue refs
   const streamQueueRef = useRef<{ text: string; lang: LanguageMode }[]>([]);
   const streamBufferRef = useRef<string>('');
   const streamMessageIdRef = useRef<string | null>(null);
@@ -153,8 +270,58 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
       ? window.SpeechRecognition || window.webkitSpeechRecognition
       : undefined;
 
+  const isAndroidWebView =
+    typeof navigator !== 'undefined' &&
+    /Android/i.test(navigator.userAgent) &&
+    /; wv\)/i.test(navigator.userAgent);
+
   const recognitionSupported = Boolean(RecognitionCtor);
-  const synthesisSupported = true; // Backend neural TTS + Web Speech fallback
+  const continuousSupported = recognitionSupported && !isAndroidWebView;
+  const synthesisSupported = true;
+
+  const clearTimers = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  }, []);
+
+  const stopRecognitionInstance = useCallback(() => {
+    recognitionActiveRef.current = false;
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    if (rec) {
+      try {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.abort();
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }, []);
+
+  const commitSessionIntoAccumulated = useCallback(() => {
+    if (sessionFinalTextRef.current.trim()) {
+      committedTextRef.current = mergeTranscriptParts(
+        committedTextRef.current,
+        sessionFinalTextRef.current
+      );
+      sessionFinalTextRef.current = '';
+    }
+  }, []);
+
+  const resetTranscriptBuffers = useCallback(() => {
+    committedTextRef.current = '';
+    sessionFinalTextRef.current = '';
+    interimTextRef.current = '';
+    setInterimTranscript('');
+  }, []);
 
   const cleanupCurrentAudio = useCallback(() => {
     for (const ctrl of abortControllersRef.current) {
@@ -184,28 +351,277 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
     }
   }, []);
 
-  const stopSpeaking = useCallback(() => {
-    playbackEpochRef.current += 1;
-    streamActiveRef.current = false;
-    streamQueueRef.current = [];
-    streamBufferRef.current = '';
-    streamMessageIdRef.current = null;
-    streamPumpRunningRef.current = false;
-    cleanupCurrentAudio();
-    setSpeakingMessageId(null);
-    setPreviewingVoiceId(null);
-  }, [cleanupCurrentAudio]);
+  const startRecognitionRef = useRef<((preserveBuffers?: boolean) => void) | null>(null);
+
+  const scheduleSilenceCommit = useCallback(() => {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    const timeout = silenceTimeoutMsRef.current;
+    if (!continuousModeRef.current || timeout <= 0 || !onSilenceAutoSendRef.current) {
+      return;
+    }
+
+    silenceTimerRef.current = window.setTimeout(() => {
+      if (!userIntentListeningRef.current || stopRequestedRef.current) return;
+      const combined = mergeTranscriptParts(
+        mergeTranscriptParts(committedTextRef.current, sessionFinalTextRef.current),
+        interimTextRef.current
+      );
+      if (!combined) return;
+
+      // Complete voice turn smoothly and mark resumeAfterTts so conversation flows hands-free
+      userIntentListeningRef.current = false;
+      resumeAfterTtsRef.current = continuousModeRef.current;
+      clearTimers();
+      stopRecognitionInstance();
+      setVoiceState('PROCESSING_SPEECH');
+      resetTranscriptBuffers();
+      onSilenceAutoSendRef.current?.(combined);
+    }, timeout);
+  }, [clearTimers, resetTranscriptBuffers, stopRecognitionInstance]);
+
+  const startRecognitionInternal = useCallback(
+    (preserveBuffers = true) => {
+      if (!RecognitionCtor) {
+        userIntentListeningRef.current = false;
+        setVoiceState('IDLE');
+        setSpeechError(
+          languageRef.current === 'te'
+            ? 'ఈ బ్రౌజర్‌లో వాయిస్ గుర్తింపు అందుబాటులో లేదు — టెక్స్ట్ ఇన్‌పుట్ ఉపయోగించండి.'
+            : 'Speech recognition is unavailable in this browser. Text input works right below.'
+        );
+        return;
+      }
+
+      if (!preserveBuffers) {
+        resetTranscriptBuffers();
+      }
+      if (stopRequestedRef.current) {
+        setVoiceState('IDLE');
+        return;
+      }
+
+      stopRecognitionInstance();
+
+      try {
+        const rec = new RecognitionCtor();
+        rec.lang = languageRef.current === 'te' ? 'te-IN' : 'en-IN';
+        rec.interimResults = true;
+        rec.continuous = !isAndroidWebView;
+        rec.maxAlternatives = 1;
+
+        lastRecStartAtRef.current = Date.now();
+        recognitionRef.current = rec;
+        recognitionActiveRef.current = true;
+        setVoiceState('LISTENING');
+
+        rec.onresult = (event) => {
+          if (!userIntentListeningRef.current || stopRequestedRef.current) return;
+          quickRestartFailuresRef.current = 0;
+
+          let nextSessionFinal = '';
+          let nextSessionInterim = '';
+          for (let i = 0; i < event.results.length; i += 1) {
+            const item = event.results[i];
+            const piece = (item?.[0]?.transcript || '').trim();
+            if (!piece) continue;
+            if (item.isFinal) {
+              nextSessionFinal = mergeTranscriptParts(nextSessionFinal, piece);
+            } else {
+              nextSessionInterim = mergeTranscriptParts(nextSessionInterim, piece);
+            }
+          }
+
+          sessionFinalTextRef.current = nextSessionFinal;
+          interimTextRef.current = nextSessionInterim;
+          setInterimTranscript(nextSessionInterim);
+
+          const fullCombined = mergeTranscriptParts(
+            mergeTranscriptParts(committedTextRef.current, nextSessionFinal),
+            nextSessionInterim
+          );
+
+          if (nextSessionInterim) {
+            setVoiceState('TRANSCRIBING');
+          } else {
+            setVoiceState('LISTENING');
+          }
+
+          onTranscriptChangeRef.current?.(fullCombined);
+          if (fullCombined) {
+            scheduleSilenceCommit();
+          }
+        };
+
+        rec.onerror = (event) => {
+          const code = event.error;
+          if (code === 'not-allowed' || code === 'service-not-allowed') {
+            userIntentListeningRef.current = false;
+            resumeAfterTtsRef.current = false;
+            clearTimers();
+            stopRecognitionInstance();
+            setVoiceState('IDLE');
+            setSpeechError(
+              languageRef.current === 'te'
+                ? 'మైక్రోఫోన్ అనుమతి నిరాకరించబడింది. బ్రౌజర్ సెట్టింగ్స్‌లో అనుమతి ఇవ్వండి లేదా టైప్ చేయండి.'
+                : 'Microphone permission was denied. Enable mic access in browser settings or type below.'
+            );
+            return;
+          }
+          if (code === 'audio-capture') {
+            userIntentListeningRef.current = false;
+            resumeAfterTtsRef.current = false;
+            clearTimers();
+            stopRecognitionInstance();
+            setVoiceState('IDLE');
+            setSpeechError('No working microphone was detected on this device. Please type instead.');
+            return;
+          }
+          // 'no-speech', 'network', 'aborted': handled cleanly via onend pause recovery when user intends to keep listening
+          if (code === 'network' && userIntentListeningRef.current) {
+            setSpeechError('Speech recognition hit a brief network hiccup—reconnecting…');
+          }
+        };
+
+        rec.onend = () => {
+          recognitionActiveRef.current = false;
+          commitSessionIntoAccumulated();
+
+          if (!userIntentListeningRef.current || stopRequestedRef.current) {
+            if (
+              voiceStateRef.current === 'LISTENING' ||
+              voiceStateRef.current === 'TRANSCRIBING'
+            ) {
+              setVoiceState('IDLE');
+            }
+            return;
+          }
+
+          // Unexpected end during pause while user STILL intends to listen -> safe restart preserving transcript
+          const ranMs = Date.now() - lastRecStartAtRef.current;
+          if (ranMs < 450 && !interimTextRef.current) {
+            quickRestartFailuresRef.current += 1;
+          } else {
+            quickRestartFailuresRef.current = 0;
+          }
+
+          if (quickRestartFailuresRef.current >= 5) {
+            userIntentListeningRef.current = false;
+            resumeAfterTtsRef.current = false;
+            clearTimers();
+            setVoiceState('IDLE');
+            setSpeechError(
+              'Speech recognition paused repeatedly on this device. Your draft text is preserved below—tap Mic or Send anytime.'
+            );
+            return;
+          }
+
+          const backoff = Math.min(900, 220 + quickRestartFailuresRef.current * 140);
+          restartTimerRef.current = window.setTimeout(() => {
+            if (userIntentListeningRef.current && !stopRequestedRef.current) {
+              startRecognitionRef.current?.(true);
+            }
+          }, backoff);
+        };
+
+        rec.start();
+      } catch {
+        recognitionActiveRef.current = false;
+        userIntentListeningRef.current = false;
+        setVoiceState('IDLE');
+        setSpeechError('Could not start speech recognition. Please check mic permissions or type below.');
+      }
+    },
+    [
+      RecognitionCtor,
+      clearTimers,
+      commitSessionIntoAccumulated,
+      isAndroidWebView,
+      resetTranscriptBuffers,
+      scheduleSilenceCommit,
+      stopRecognitionInstance,
+    ]
+  );
+
+  useEffect(() => {
+    startRecognitionRef.current = startRecognitionInternal;
+  }, [startRecognitionInternal]);
+
+  const stopSpeaking = useCallback(
+    (preserveListeningResume = false) => {
+      playbackEpochRef.current += 1;
+      streamActiveRef.current = false;
+      streamQueueRef.current = [];
+      streamBufferRef.current = '';
+      streamMessageIdRef.current = null;
+      streamPumpRunningRef.current = false;
+      if (!preserveListeningResume) {
+        resumeAfterTtsRef.current = false;
+      }
+      cleanupCurrentAudio();
+      setSpeakingMessageId(null);
+      setPreviewingVoiceId(null);
+      if (!userIntentListeningRef.current && !preserveListeningResume) {
+        setVoiceState((prev) => (prev === 'SPEAKING' ? 'IDLE' : prev));
+      }
+    },
+    [cleanupCurrentAudio]
+  );
+
+  const stopAllVoice = useCallback(() => {
+    stopRequestedRef.current = true;
+    userIntentListeningRef.current = false;
+    resumeAfterTtsRef.current = false;
+    clearTimers();
+    commitSessionIntoAccumulated();
+    stopRecognitionInstance();
+    stopSpeaking(false);
+    setInterimTranscript('');
+    setVoiceState('IDLE');
+  }, [clearTimers, commitSessionIntoAccumulated, stopRecognitionInstance, stopSpeaking]);
 
   useEffect(() => {
     return () => {
-      recognitionRef.current?.abort();
-      stopSpeaking();
+      stopRequestedRef.current = true;
+      userIntentListeningRef.current = false;
+      clearTimers();
+      stopRecognitionInstance();
+      cleanupCurrentAudio();
     };
-  }, [stopSpeaking]);
+  }, [clearTimers, cleanupCurrentAudio, stopRecognitionInstance]);
 
   useEffect(() => {
     setVoiceMuted(initialMuted);
   }, [initialMuted]);
+
+  const maybeResumeListeningAfterTts = useCallback(
+    (epoch: number) => {
+      if (epoch !== playbackEpochRef.current) return;
+      setSpeakingMessageId(null);
+      if (
+        resumeAfterTtsRef.current &&
+        continuousModeRef.current &&
+        !stopRequestedRef.current &&
+        RecognitionCtor
+      ) {
+        resumeAfterTtsRef.current = false;
+        // Brief acoustic guard delay so speaker audio never leaks into newly opened mic
+        restartTimerRef.current = window.setTimeout(() => {
+          if (stopRequestedRef.current) return;
+          userIntentListeningRef.current = true;
+          quickRestartFailuresRef.current = 0;
+          resetTranscriptBuffers();
+          startRecognitionRef.current?.(false);
+        }, 320);
+      } else {
+        resumeAfterTtsRef.current = false;
+        setVoiceState('IDLE');
+      }
+    },
+    [RecognitionCtor, resetTranscriptBuffers]
+  );
 
   const speakWithBrowserFallback = useCallback(
     (text: string, lang: Language, rate: number, vId: string, epoch: number): Promise<void> => {
@@ -326,7 +742,7 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
           abortControllersRef.current.delete(controller);
           if (err instanceof DOMException && err.name === 'AbortError') return;
           if (epoch !== playbackEpochRef.current) return;
-          setTtsNotice('Neural voice service unavailable — using browser speech fallback.');
+          setTtsNotice('Neural TTS service unavailable — using browser speech fallback.');
         }
       }
 
@@ -335,21 +751,37 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
     [accessToken, playAudioBlob, speakWithBrowserFallback]
   );
 
+  const suspendMicBeforeTts = useCallback(() => {
+    userIntentListeningRef.current = false;
+    clearTimers();
+    stopRecognitionInstance();
+  }, [clearTimers, stopRecognitionInstance]);
+
   const speakText = useCallback(
     (
       text: string,
       messageId?: string,
       langOverride?: LanguageMode,
       voiceOverride?: string,
-      rateOverride?: number
+      rateOverride?: number,
+      keepContinuousResume = false
     ) => {
       const cleaned = text.trim();
-      if (voiceMuted || !cleaned) return;
+      if (voiceMuted || !cleaned) {
+        if (keepContinuousResume) {
+          maybeResumeListeningAfterTts(playbackEpochRef.current);
+        } else {
+          setVoiceState('IDLE');
+        }
+        return;
+      }
 
-      stopSpeaking();
+      suspendMicBeforeTts();
+      stopSpeaking(keepContinuousResume);
       const epoch = playbackEpochRef.current;
       const targetMsgId = messageId || 'active-tts';
       setSpeakingMessageId(targetMsgId);
+      setVoiceState('SPEAKING');
 
       const segments = splitSpeakableSegments(cleaned);
       const effectiveVoice = voiceOverride || voiceId;
@@ -367,15 +799,15 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
             epoch
           );
         }
-        if (epoch === playbackEpochRef.current) {
-          setSpeakingMessageId(null);
-        }
+        maybeResumeListeningAfterTts(epoch);
       })();
     },
     [
       languageMode,
+      maybeResumeListeningAfterTts,
       speechRate,
       stopSpeaking,
+      suspendMicBeforeTts,
       synthesizeAndPlaySingleChunk,
       voiceId,
       voiceMuted,
@@ -394,6 +826,7 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
             await new Promise((r) => window.setTimeout(r, 40));
             continue;
           }
+          setVoiceState('SPEAKING');
           await synthesizeAndPlaySingleChunk(
             next.text,
             next.lang || lang,
@@ -405,31 +838,34 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
       } finally {
         streamPumpRunningRef.current = false;
         if (epoch === playbackEpochRef.current && !streamActiveRef.current) {
-          setSpeakingMessageId(null);
+          maybeResumeListeningAfterTts(epoch);
         }
       }
     },
-    [speechRate, synthesizeAndPlaySingleChunk, voiceId]
+    [maybeResumeListeningAfterTts, speechRate, synthesizeAndPlaySingleChunk, voiceId]
   );
 
   const beginStreamSpeech = useCallback(
     (messageId: string, langOverride?: LanguageMode) => {
       if (voiceMuted) return;
-      stopSpeaking();
+      const shouldResume = resumeAfterTtsRef.current;
+      suspendMicBeforeTts();
+      stopSpeaking(shouldResume);
+      resumeAfterTtsRef.current = shouldResume;
       const epoch = playbackEpochRef.current;
       streamActiveRef.current = true;
       streamMessageIdRef.current = messageId;
       setSpeakingMessageId(messageId);
+      setVoiceState('SPEAKING');
       void pumpStreamSpeech(epoch, langOverride || languageMode);
     },
-    [languageMode, pumpStreamSpeech, stopSpeaking, voiceMuted]
+    [languageMode, pumpStreamSpeech, stopSpeaking, suspendMicBeforeTts, voiceMuted]
   );
 
   const pushStreamDelta = useCallback(
     (delta: string, langOverride?: LanguageMode) => {
       if (voiceMuted || !streamActiveRef.current || !delta) return;
       streamBufferRef.current += delta;
-      // Flush at natural sentence punctuation when enough text has buffered
       const boundary = streamBufferRef.current.search(/[.!?।\n](?:\s+|$)/);
       if (boundary !== -1) {
         const candidate = streamBufferRef.current.slice(0, boundary + 1).trim();
@@ -464,9 +900,10 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
 
   const previewVoice = useCallback(
     async (targetVoiceId: string, previewLang: Language, speedVal = speechRate) => {
-      stopSpeaking();
+      stopSpeaking(false);
       const epoch = playbackEpochRef.current;
       setPreviewingVoiceId(targetVoiceId);
+      setVoiceState('SPEAKING');
 
       const controller = new AbortController();
       abortControllersRef.current.add(controller);
@@ -497,88 +934,115 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
       } finally {
         if (epoch === playbackEpochRef.current) {
           setPreviewingVoiceId(null);
+          setVoiceState(userIntentListeningRef.current ? 'LISTENING' : 'IDLE');
         }
       }
     },
     [playAudioBlob, speakWithBrowserFallback, speechRate, stopSpeaking]
   );
 
-  const stopListening = useCallback(() => {
-    recognitionRef.current?.stop();
-    setIsListening(false);
-  }, []);
-
   const startListening = useCallback(
-    (onTranscript: (text: string) => void) => {
+    async (seedDraftText = '') => {
       if (!RecognitionCtor) {
         setSpeechError(
-          language === 'te'
+          languageRef.current === 'te'
             ? 'ఈ బ్రౌజర్‌లో వాయిస్ గుర్తింపు అందుబాటులో లేదు — దయచేసి టైప్ చేయండి.'
-            : 'Speech recognition is unavailable in this browser. Please type instead.'
+            : 'Speech recognition is unavailable in this browser. Text input works right below.'
         );
         return;
       }
 
       setSpeechError(null);
-      stopSpeaking();
+      stopRequestedRef.current = false;
+      resumeAfterTtsRef.current = continuousModeRef.current;
+      stopSpeaking(false);
+      resumeAfterTtsRef.current = continuousModeRef.current;
+      clearTimers();
 
-      try {
-        const rec = new RecognitionCtor();
-        rec.lang = language === 'te' ? 'te-IN' : 'en-IN';
-        rec.interimResults = true;
-        rec.continuous = false;
+      committedTextRef.current = seedDraftText.trim();
+      sessionFinalTextRef.current = '';
+      interimTextRef.current = '';
+      quickRestartFailuresRef.current = 0;
 
-        rec.onresult = (event) => {
-          const transcripts: string[] = [];
-          for (let i = 0; i < event.results.length; i += 1) {
-            transcripts.push(event.results[i][0].transcript);
-          }
-          const combined = transcripts.join(' ').trim();
-          if (combined) {
-            onTranscript(combined);
-          }
-        };
-
-        rec.onerror = (event) => {
-          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-            setSpeechError(
-              language === 'te'
-                ? 'మైక్రోఫోన్ అనుమతి నిరాకరించబడింది. టెక్స్ట్ ద్వారా కొనసాగించండి.'
-                : 'Microphone permission was blocked. Please type your message below.'
-            );
-          } else if (event.error !== 'aborted') {
-            setSpeechError(
-              language === 'te'
-                ? 'వాయిస్ వినపడలేదు. మళ్ళీ ప్రయత్నించండి లేదా టైప్ చేయండి.'
-                : 'Could not catch speech clearly. Please try again or edit text.'
-            );
-          }
-          setIsListening(false);
-        };
-
-        rec.onend = () => {
-          setIsListening(false);
-        };
-
-        recognitionRef.current = rec;
-        setIsListening(true);
-        rec.start();
-      } catch {
-        setIsListening(false);
-        setSpeechError('Microphone could not start. Please type your message instead.');
+      // Explicit microphone permission probe so denial surfaces cleanly BEFORE starting SpeechRecognition
+      if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+        setVoiceState('REQUESTING_PERMISSION');
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          stream.getTracks().forEach((track) => track.stop());
+        } catch (err) {
+          userIntentListeningRef.current = false;
+          resumeAfterTtsRef.current = false;
+          setVoiceState('IDLE');
+          const errName = err instanceof DOMException ? err.name : '';
+          setSpeechError(
+            errName === 'NotFoundError'
+              ? 'No microphone device found. Text chat is ready below.'
+              : languageRef.current === 'te'
+                ? 'మైక్రోఫోన్ అనుమతి నిరాకరించబడింది. బ్రౌజర్ సెట్టింగ్స్‌లో అనుమతి ఇవ్వండి లేదా టైప్ చేయండి.'
+                : 'Microphone permission denied. Please allow microphone access or type your message below.'
+          );
+          return;
+        }
       }
+
+      if (stopRequestedRef.current) {
+        setVoiceState('IDLE');
+        return;
+      }
+
+      userIntentListeningRef.current = true;
+      startRecognitionInternal(true);
     },
-    [RecognitionCtor, language, stopSpeaking]
+    [RecognitionCtor, clearTimers, startRecognitionInternal, stopSpeaking]
   );
 
+  const stopListening = useCallback(() => {
+    stopRequestedRef.current = true;
+    userIntentListeningRef.current = false;
+    resumeAfterTtsRef.current = false;
+    clearTimers();
+    commitSessionIntoAccumulated();
+    stopRecognitionInstance();
+    setInterimTranscript('');
+    setVoiceState('IDLE');
+  }, [clearTimers, commitSessionIntoAccumulated, stopRecognitionInstance]);
+
+  const setVoicePhase = useCallback(
+    (next: VoiceState) => {
+      if (next === 'SENDING_TO_BACKEND' || next === 'RECEIVING_RESPONSE') {
+        userIntentListeningRef.current = false;
+        clearTimers();
+        stopRecognitionInstance();
+      }
+      setVoiceState(next);
+    },
+    [clearTimers, stopRecognitionInstance]
+  );
+
+  const markAutoResumeAfterTurn = useCallback((shouldResume: boolean) => {
+    resumeAfterTtsRef.current = shouldResume;
+  }, []);
+
+  const syncCommittedDraft = useCallback((text: string) => {
+    committedTextRef.current = text.trim();
+    sessionFinalTextRef.current = '';
+    interimTextRef.current = '';
+    setInterimTranscript('');
+  }, []);
+
   return {
-    isListening,
+    voiceState,
+    setVoicePhase,
+    isListening: voiceState === 'LISTENING' || voiceState === 'TRANSCRIBING' || voiceState === 'REQUESTING_PERMISSION',
+    isSpeaking: voiceState === 'SPEAKING' || speakingMessageId !== null || previewingVoiceId !== null,
     speakingMessageId,
     previewingVoiceId,
-    isSpeaking: speakingMessageId !== null || previewingVoiceId !== null,
+    interimTranscript,
     voiceMuted,
     setVoiceMuted,
     recognitionSupported,
+    continuousSupported,
     synthesisSupported,
     speechError,
     setSpeechError,
@@ -586,11 +1050,14 @@ export function useSpeech(optionsOrLanguage: UseSpeechOptions | Language) {
     setTtsNotice,
     startListening,
     stopListening,
+    stopAllVoice,
     speakText,
     stopSpeaking,
     previewVoice,
     beginStreamSpeech,
     pushStreamDelta,
     finishStreamSpeech,
+    markAutoResumeAfterTurn,
+    syncCommittedDraft,
   };
 }

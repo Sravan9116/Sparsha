@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -110,7 +111,11 @@ def _map_http_status_error(
     provider: str, status_code: int, detail_hint: str = ""
 ) -> LLMError:
     suffix = f" ({detail_hint})" if detail_hint else ""
-    if status_code in (401, 403):
+    lower_hint = detail_hint.lower()
+    if status_code in (401, 403) or (
+        status_code == 400
+        and any(tok in lower_hint for tok in ("api key", "api_key", "invalid key", "unauthorized"))
+    ):
         return LLMAuthError(
             f"{provider} rejected the API key (HTTP {status_code}). Check LLM_API_KEY in backend/.env{suffix}."
         )
@@ -141,19 +146,49 @@ def _extract_upstream_error_detail(resp: httpx.Response) -> str:
     return ""
 
 
+def _parse_retry_after_seconds(resp: httpx.Response, default_delay: float) -> float:
+    raw = resp.headers.get("Retry-After")
+    if not raw:
+        return default_delay
+    try:
+        return max(0.2, min(3.0, float(raw.strip())))
+    except ValueError:
+        return default_delay
+
+
+def _extract_gemini_parts_text(parts: List[Dict[str, Any]]) -> str:
+    """Extract visible non-thinking text parts from Gemini candidates."""
+    chunks: List[str] = []
+    for p in parts:
+        if p.get("thought") is True:
+            continue
+        txt = p.get("text")
+        if isinstance(txt, str) and txt:
+            chunks.append(txt)
+    return "".join(chunks)
+
+
 class GeminiAdapter:
-    """Async adapter for Google Gemini REST API."""
+    """Async adapter for Google Gemini REST API with bounded retries and thinking control."""
 
     provider_name = "gemini"
 
-    def __init__(self, api_key: str, model: str, timeout_seconds: float = 15.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        timeout_seconds: float = 15.0,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.6,
+    ) -> None:
         self.api_key = api_key.strip()
         self.model = model.strip()
         self.model_name = self.model
         self.timeout_seconds = timeout_seconds
+        self.max_retries = max(0, max_retries)
+        self.retry_backoff_seconds = max(0.1, retry_backoff_seconds)
 
     def _build_contents(self, messages: List[Dict[str, str]]) -> List[Dict[str, Any]]:
-        # Gemini expects non-empty alternating user/model turns
         contents: List[Dict[str, Any]] = []
         for m in messages:
             text = (m.get("content") or "").strip()
@@ -168,9 +203,43 @@ class GeminiAdapter:
         if not contents:
             contents.append({"role": "user", "parts": [{"text": "Hello"}]})
         elif contents[0]["role"] == "model":
-            # Ensure conversation starts with user turn for Gemini API compatibility
             contents.insert(0, {"role": "user", "parts": [{"text": "(Session started)"}]})
         return contents
+
+    def _build_generation_config(
+        self,
+        temperature: float,
+        max_tokens: int,
+        json_mode: bool = False,
+    ) -> Dict[str, Any]:
+        # Floor at 256 tokens to prevent truncated output on short-turn responses
+        safe_max = max(256, int(max_tokens)) if not json_mode else max(256, int(max_tokens))
+        cfg: Dict[str, Any] = {
+            "temperature": temperature,
+            "maxOutputTokens": safe_max,
+        }
+        if json_mode:
+            cfg["responseMimeType"] = "application/json"
+        if "2.5" in self.model:
+            cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        return cfg
+
+    async def verify_connectivity(self) -> Dict[str, Any]:
+        started = time.perf_counter()
+        sample = await self.generate_text(
+            system_prompt="Reply with only the word ok.",
+            messages=[{"role": "user", "content": "ping"}],
+            temperature=0.0,
+            max_tokens=32,
+        )
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        return {
+            "ok": True,
+            "provider": self.provider_name,
+            "model": self.model,
+            "latency_ms": elapsed_ms,
+            "sample": sample[:24],
+        }
 
     async def generate_text(
         self,
@@ -185,17 +254,14 @@ class GeminiAdapter:
                 "AI provider 'gemini' is not configured: missing LLM_API_KEY in backend/.env."
             )
 
-        generation_config: Dict[str, Any] = {
-            "temperature": temperature,
-            "maxOutputTokens": max_tokens,
-        }
-        if json_mode:
-            generation_config["responseMimeType"] = "application/json"
-
         payload: Dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": self._build_contents(messages),
-            "generationConfig": generation_config,
+            "generationConfig": self._build_generation_config(
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=json_mode,
+            ),
         }
 
         url = (
@@ -203,47 +269,79 @@ class GeminiAdapter:
             f"{self.model}:generateContent"
         )
 
-        started = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                resp = await client.post(
-                    url,
-                    headers={
-                        "x-goog-api-key": self.api_key,
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
+        last_error: Optional[LLMError] = None
+        for attempt in range(self.max_retries + 1):
+            started = time.perf_counter()
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                    resp = await client.post(
+                        url,
+                        headers={
+                            "x-goog-api-key": self.api_key,
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                    )
+            except httpx.TimeoutException as exc:
+                logger.warning(
+                    "LLM request timeout | provider=gemini model=%s attempt=%d/%d",
+                    self.model,
+                    attempt + 1,
+                    self.max_retries + 1,
                 )
-        except httpx.TimeoutException as exc:
-            logger.error("LLM request timeout | provider=gemini model=%s", self.model)
-            raise LLMTimeoutError("Gemini request timed out. Please retry.") from exc
-        except httpx.HTTPError as exc:
-            logger.error("LLM network error | provider=gemini model=%s err=%s", self.model, exc)
-            raise LLMUnavailableError(f"Could not reach Gemini API: {exc}") from exc
+                last_error = LLMTimeoutError("Gemini request timed out. Please retry.")
+                if attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise last_error from exc
+            except httpx.HTTPError as exc:
+                logger.warning(
+                    "LLM network error | provider=gemini model=%s attempt=%d/%d err=%s",
+                    self.model,
+                    attempt + 1,
+                    self.max_retries + 1,
+                    type(exc).__name__,
+                )
+                last_error = LLMUnavailableError(f"Could not reach Gemini API: {exc}")
+                if attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise last_error from exc
 
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        logger.info(
-            "LLM API response | provider=gemini model=%s json=%s status=%s duration_ms=%d",
-            self.model,
-            json_mode,
-            resp.status_code,
-            elapsed_ms,
-        )
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            logger.info(
+                "LLM API response | provider=gemini model=%s json=%s status=%s attempt=%d duration_ms=%d",
+                self.model,
+                json_mode,
+                resp.status_code,
+                attempt + 1,
+                elapsed_ms,
+            )
 
-        if resp.status_code >= 400:
-            detail = _extract_upstream_error_detail(resp)
-            raise _map_http_status_error("Gemini", resp.status_code, detail)
+            if resp.status_code >= 400:
+                detail = _extract_upstream_error_detail(resp)
+                mapped = _map_http_status_error("Gemini", resp.status_code, detail)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    delay = _parse_retry_after_seconds(
+                        resp, self.retry_backoff_seconds * (2**attempt)
+                    )
+                    await asyncio.sleep(delay)
+                    last_error = mapped
+                    continue
+                raise mapped
 
-        try:
-            data = resp.json()
-            candidates = data.get("candidates") or []
-            parts = candidates[0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts).strip()
-            if not text:
-                raise LLMResponseError("Gemini returned an empty response.")
-            return text
-        except (IndexError, KeyError, TypeError, ValueError) as exc:
-            raise LLMResponseError(f"Unexpected Gemini response format: {exc}") from exc
+            try:
+                data = resp.json()
+                candidates = data.get("candidates") or []
+                parts = candidates[0]["content"]["parts"]
+                text = _extract_gemini_parts_text(parts).strip()
+                if not text:
+                    raise LLMResponseError("Gemini returned an empty response.")
+                return text
+            except (IndexError, KeyError, TypeError, ValueError) as exc:
+                raise LLMResponseError(f"Unexpected Gemini response format: {exc}") from exc
+
+        raise last_error or LLMUnavailableError("Gemini request failed after retries.")
 
     async def generate_json(
         self,
@@ -275,42 +373,71 @@ class GeminiAdapter:
         payload: Dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": self._build_contents(messages),
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+            "generationConfig": self._build_generation_config(
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=False,
+            ),
         }
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{self.model}:streamGenerateContent?alt=sse"
         )
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                async with client.stream(
-                    "POST",
-                    url,
-                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                    json=payload,
-                ) as resp:
-                    if resp.status_code >= 400:
-                        await resp.aread()
-                        detail = _extract_upstream_error_detail(resp)
-                        raise _map_http_status_error("Gemini", resp.status_code, detail)
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        raw_data = line[5:].strip()
-                        if not raw_data or raw_data == "[DONE]":
-                            continue
-                        try:
-                            chunk = json.loads(raw_data)
-                            parts = chunk["candidates"][0]["content"]["parts"]
-                            delta = "".join(p.get("text", "") for p in parts)
-                            if delta:
-                                yield delta
-                        except (KeyError, IndexError, TypeError, ValueError):
-                            continue
-        except httpx.TimeoutException as exc:
-            raise LLMTimeoutError("Gemini streaming timed out. Please retry.") from exc
-        except httpx.HTTPError as exc:
-            raise LLMUnavailableError(f"Could not reach Gemini API: {exc}") from exc
+
+        for attempt in range(self.max_retries + 1):
+            emitted_any = False
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                    async with client.stream(
+                        "POST",
+                        url,
+                        headers={
+                            "x-goog-api-key": self.api_key,
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                    ) as resp:
+                        if resp.status_code >= 400:
+                            await resp.aread()
+                            detail = _extract_upstream_error_detail(resp)
+                            mapped = _map_http_status_error("Gemini", resp.status_code, detail)
+                            if (
+                                resp.status_code in (429, 500, 502, 503, 504)
+                                and attempt < self.max_retries
+                            ):
+                                delay = _parse_retry_after_seconds(
+                                    resp, self.retry_backoff_seconds * (2**attempt)
+                                )
+                                await asyncio.sleep(delay)
+                                continue
+                            raise mapped
+
+                        async for line in resp.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            raw_data = line[5:].strip()
+                            if not raw_data or raw_data == "[DONE]":
+                                continue
+                            try:
+                                chunk = json.loads(raw_data)
+                                parts = chunk["candidates"][0]["content"]["parts"]
+                                delta = _extract_gemini_parts_text(parts)
+                                if delta:
+                                    emitted_any = True
+                                    yield delta
+                            except (KeyError, IndexError, TypeError, ValueError):
+                                continue
+                        return
+            except httpx.TimeoutException as exc:
+                if not emitted_any and attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise LLMTimeoutError("Gemini streaming timed out. Please retry.") from exc
+            except httpx.HTTPError as exc:
+                if not emitted_any and attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise LLMUnavailableError(f"Could not reach Gemini API: {exc}") from exc
 
 
 class OpenAICompatAdapter:
@@ -324,6 +451,8 @@ class OpenAICompatAdapter:
         base_url: str = "",
         timeout_seconds: float = 15.0,
         require_api_key: bool = True,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.6,
     ) -> None:
         self.provider_name = provider_name
         self.api_key = api_key.strip()
@@ -332,6 +461,24 @@ class OpenAICompatAdapter:
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.require_api_key = require_api_key
+        self.max_retries = max(0, max_retries)
+        self.retry_backoff_seconds = max(0.1, retry_backoff_seconds)
+
+    async def verify_connectivity(self) -> Dict[str, Any]:
+        started = time.perf_counter()
+        sample = await self.generate_text(
+            system_prompt="Reply with only the word ok.",
+            messages=[{"role": "user", "content": "ping"}],
+            temperature=0.0,
+            max_tokens=32,
+        )
+        return {
+            "ok": True,
+            "provider": self.provider_name,
+            "model": self.model,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "sample": sample[:24],
+        }
 
     async def generate_text(
         self,
@@ -360,7 +507,7 @@ class OpenAICompatAdapter:
             "model": self.model,
             "messages": chat_messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": max(120, int(max_tokens)),
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
@@ -369,52 +516,64 @@ class OpenAICompatAdapter:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        started = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                resp = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
+        last_error: Optional[LLMError] = None
+        for attempt in range(self.max_retries + 1):
+            started = time.perf_counter()
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                    resp = await client.post(
+                        f"{self.base_url}/chat/completions",
+                        headers=headers,
+                        json=payload,
+                    )
+            except httpx.TimeoutException as exc:
+                last_error = LLMTimeoutError(
+                    f"{self.provider_name} request timed out. Please retry."
                 )
-        except httpx.TimeoutException as exc:
-            logger.error(
-                "LLM request timeout | provider=%s model=%s",
+                if attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise last_error from exc
+            except httpx.HTTPError as exc:
+                last_error = LLMUnavailableError(f"Could not reach {self.provider_name}: {exc}")
+                if attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff_seconds * (2**attempt))
+                    continue
+                raise last_error from exc
+
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            logger.info(
+                "LLM API response | provider=%s model=%s json=%s status=%s attempt=%d duration_ms=%d",
                 self.provider_name,
                 self.model,
+                json_mode,
+                resp.status_code,
+                attempt + 1,
+                elapsed_ms,
             )
-            raise LLMTimeoutError(f"{self.provider_name} request timed out. Please retry.") from exc
-        except httpx.HTTPError as exc:
-            logger.error(
-                "LLM network error | provider=%s model=%s err=%s",
-                self.provider_name,
-                self.model,
-                exc,
-            )
-            raise LLMUnavailableError(f"Could not reach {self.provider_name}: {exc}") from exc
 
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        logger.info(
-            "LLM API response | provider=%s model=%s json=%s status=%s duration_ms=%d",
-            self.provider_name,
-            self.model,
-            json_mode,
-            resp.status_code,
-            elapsed_ms,
-        )
+            if resp.status_code >= 400:
+                detail = _extract_upstream_error_detail(resp)
+                mapped = _map_http_status_error(self.provider_name, resp.status_code, detail)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    delay = _parse_retry_after_seconds(
+                        resp, self.retry_backoff_seconds * (2**attempt)
+                    )
+                    await asyncio.sleep(delay)
+                    last_error = mapped
+                    continue
+                raise mapped
 
-        if resp.status_code >= 400:
-            detail = _extract_upstream_error_detail(resp)
-            raise _map_http_status_error(self.provider_name, resp.status_code, detail)
+            try:
+                data = resp.json()
+                text = data["choices"][0]["message"]["content"].strip()
+                if not text:
+                    raise LLMResponseError(f"{self.provider_name} returned an empty response.")
+                return text
+            except (IndexError, KeyError, TypeError, AttributeError, ValueError) as exc:
+                raise LLMResponseError(f"Unexpected {self.provider_name} response format: {exc}") from exc
 
-        try:
-            data = resp.json()
-            text = data["choices"][0]["message"]["content"].strip()
-            if not text:
-                raise LLMResponseError(f"{self.provider_name} returned an empty response.")
-            return text
-        except (IndexError, KeyError, TypeError, AttributeError, ValueError) as exc:
-            raise LLMResponseError(f"Unexpected {self.provider_name} response format: {exc}") from exc
+        raise last_error or LLMUnavailableError(f"{self.provider_name} request failed.")
 
     async def generate_json(
         self,
@@ -459,7 +618,7 @@ class OpenAICompatAdapter:
             "model": self.model,
             "messages": chat_messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": max(120, int(max_tokens)),
             "stream": True,
         }
         try:
@@ -505,6 +664,8 @@ def get_llm_provider(settings: Settings) -> Optional[LLMProvider]:
             base_url=base_url,
             timeout_seconds=settings.llm_timeout_seconds,
             require_api_key=False,
+            max_retries=settings.llm_max_retries,
+            retry_backoff_seconds=settings.llm_retry_backoff_seconds,
         )
 
     if not settings.llm_api_key.strip():
@@ -515,6 +676,8 @@ def get_llm_provider(settings: Settings) -> Optional[LLMProvider]:
             api_key=settings.llm_api_key,
             model=settings.llm_model,
             timeout_seconds=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
+            retry_backoff_seconds=settings.llm_retry_backoff_seconds,
         )
 
     default_urls = {
@@ -528,4 +691,6 @@ def get_llm_provider(settings: Settings) -> Optional[LLMProvider]:
         model=settings.llm_model,
         base_url=settings.llm_base_url or default_urls.get(provider, "https://api.openai.com/v1"),
         timeout_seconds=settings.llm_timeout_seconds,
+        max_retries=settings.llm_max_retries,
+        retry_backoff_seconds=settings.llm_retry_backoff_seconds,
     )

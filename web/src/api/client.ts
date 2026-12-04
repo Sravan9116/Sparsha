@@ -25,10 +25,96 @@ const API_BASE = (
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  errorCode?: string;
+  constructor(message: string, status: number, errorCode?: string) {
     super(message);
     this.status = status;
+    this.errorCode = errorCode;
   }
+}
+
+export function friendlyApiError(err: unknown): {
+  message: string;
+  errorCode?: string;
+  retryable: boolean;
+} {
+  if (err instanceof ApiError) {
+    const code = err.errorCode;
+    if (code === 'llm_not_configured') {
+      return {
+        message:
+          err.message ||
+          "Sparsha's AI provider isn't configured yet (missing LLM_API_KEY in backend/.env). Add a valid key, restart the backend, and retry.",
+        errorCode: code,
+        retryable: true,
+      };
+    }
+    if (code === 'llm_auth_failed') {
+      return {
+        message:
+          err.message ||
+          "Sparsha's AI API key was rejected by the provider. Check backend/.env and retry.",
+        errorCode: code,
+        retryable: true,
+      };
+    }
+    if (code === 'llm_rate_limited' || err.status === 429) {
+      return {
+        message:
+          err.message ||
+          'The AI provider is temporarily rate-limited. Wait a moment and tap Retry.',
+        errorCode: code || 'llm_rate_limited',
+        retryable: true,
+      };
+    }
+    if (code === 'llm_timeout' || err.status === 408 || err.status === 504) {
+      return {
+        message:
+          err.message ||
+          'The AI response timed out. Check your connection and tap Retry.',
+        errorCode: code || 'llm_timeout',
+        retryable: true,
+      };
+    }
+    if (code === 'llm_unavailable' || err.status === 502 || err.status === 503) {
+      return {
+        message:
+          err.message ||
+          'The AI service is temporarily unavailable right now. Please tap Retry.',
+        errorCode: code || 'llm_unavailable',
+        retryable: true,
+      };
+    }
+    if (err.status === 401) {
+      return {
+        message: err.message || 'Your session expired. Please sign in again.',
+        errorCode: code || 'auth_required',
+        retryable: false,
+      };
+    }
+    if (err.status === 0 || code === 'network_error') {
+      return {
+        message:
+          err.message ||
+          'Unable to reach the Sparsha server right now. Check that the backend is running and tap Retry.',
+        errorCode: code || 'network_error',
+        retryable: true,
+      };
+    }
+    return {
+      message: err.message,
+      errorCode: code,
+      retryable: err.status >= 500 || err.status === 0,
+    };
+  }
+  return {
+    message:
+      err instanceof Error
+        ? err.message
+        : 'Something went wrong talking to Sparsha. Please tap Retry.',
+    errorCode: 'unknown_error',
+    retryable: true,
+  };
 }
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -45,7 +131,7 @@ async function apiRequest<T>(
 ): Promise<T> {
   if (!token) {
     unauthorizedHandler?.();
-    throw new ApiError('Please sign in or create an account to continue.', 401);
+    throw new ApiError('Please sign in or create an account to continue.', 401, 'auth_required');
   }
 
   const headers: Record<string, string> = {
@@ -65,24 +151,26 @@ async function apiRequest<T>(
     });
     if (!resp.ok) {
       let detail = `Request failed (${resp.status})`;
+      let errorCode = resp.headers.get('X-Sparsha-Error-Code') || undefined;
       try {
         const errBody = await resp.json();
         if (errBody?.detail) detail = String(errBody.detail);
+        if (!errorCode && errBody?.error_code) errorCode = String(errBody.error_code);
       } catch {
         // ignore JSON parse error
       }
       if (resp.status === 401) {
         unauthorizedHandler?.();
       }
-      throw new ApiError(detail, resp.status);
+      throw new ApiError(detail, resp.status, errorCode);
     }
     return (await resp.json()) as T;
   } catch (err) {
     if (err instanceof ApiError) throw err;
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError('The connection timed out. Please try again or use text mode.', 408);
+      throw new ApiError('The connection timed out. Please try again or use text mode.', 408, 'llm_timeout');
     }
-    throw new ApiError('Unable to reach the Sparsha server right now.', 0);
+    throw new ApiError('Unable to reach the Sparsha server right now.', 0, 'network_error');
   } finally {
     window.clearTimeout(timer);
   }
@@ -164,29 +252,37 @@ export const sparshaApi = {
   ): Promise<void> => {
     if (!token) {
       unauthorizedHandler?.();
-      throw new ApiError('Please sign in or create an account to continue.', 401);
+      throw new ApiError('Please sign in or create an account to continue.', 401, 'auth_required');
     }
 
-    const resp = await fetch(`${API_BASE}/api/chat/stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-      signal: handlers.signal,
-    });
+    let resp: Response;
+    try {
+      resp = await fetch(`${API_BASE}/api/chat/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+        signal: handlers.signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      throw new ApiError('Unable to reach the Sparsha server right now.', 0, 'network_error');
+    }
 
     if (!resp.ok) {
       let detail = `Request failed (${resp.status})`;
+      let errorCode = resp.headers.get('X-Sparsha-Error-Code') || undefined;
       try {
         const errBody = await resp.json();
         if (errBody?.detail) detail = String(errBody.detail);
+        if (!errorCode && errBody?.error_code) errorCode = String(errBody.error_code);
       } catch {
         // ignore JSON parse errors
       }
       if (resp.status === 401) unauthorizedHandler?.();
-      throw new ApiError(detail, resp.status);
+      throw new ApiError(detail, resp.status, errorCode);
     }
 
     if (!resp.body) {
@@ -223,30 +319,40 @@ export const sparshaApi = {
       } else if (eventName === 'replace') {
         handlers.onReplace?.(String(parsed.text || ''));
       } else if (eventName === 'error') {
-        throw new ApiError(String(parsed.detail || 'Streaming error'), Number(parsed.status_code || 500));
+        throw new ApiError(
+          String(parsed.detail || 'Streaming error'),
+          Number(parsed.status_code || 500),
+          parsed.error_code ? String(parsed.error_code) : undefined
+        );
       } else if (eventName === 'done') {
         finished = true;
         handlers.onDone(parsed as ChatResponse);
       }
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let sepIndex = buffer.indexOf('\n\n');
-      while (sepIndex !== -1) {
-        const block = buffer.slice(0, sepIndex).trim();
-        buffer = buffer.slice(sepIndex + 2);
-        if (block) dispatchBlock(block);
-        sepIndex = buffer.indexOf('\n\n');
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sepIndex = buffer.indexOf('\n\n');
+        while (sepIndex !== -1) {
+          const block = buffer.slice(0, sepIndex).trim();
+          buffer = buffer.slice(sepIndex + 2);
+          if (block) dispatchBlock(block);
+          sepIndex = buffer.indexOf('\n\n');
+        }
       }
-    }
-    if (buffer.trim()) {
-      dispatchBlock(buffer.trim());
+      if (buffer.trim()) {
+        dispatchBlock(buffer.trim());
+      }
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      throw new ApiError('Connection interrupted before completing the reply.', 0, 'network_error');
     }
     if (!finished) {
-      throw new ApiError('Stream ended before receiving a complete reply.', 502);
+      throw new ApiError('Stream ended before receiving a complete reply.', 502, 'stream_error');
     }
   },
 
@@ -372,6 +478,38 @@ export const sparshaApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  checkLlmHealth: async (): Promise<{
+    ok: boolean;
+    provider: string;
+    model: string;
+    sample?: string;
+  }> => {
+    let resp: Response;
+    try {
+      resp = await fetch(`${API_BASE}/api/health/llm`);
+    } catch {
+      throw new ApiError('Unable to reach the Sparsha server right now.', 0, 'network_error');
+    }
+    if (!resp.ok) {
+      let detail = `AI provider check failed (${resp.status})`;
+      let errorCode = resp.headers.get('X-Sparsha-Error-Code') || undefined;
+      try {
+        const body = await resp.json();
+        if (body?.detail) detail = String(body.detail);
+        if (!errorCode && body?.error_code) errorCode = String(body.error_code);
+      } catch {
+        // ignore JSON parse failure
+      }
+      throw new ApiError(detail, resp.status, errorCode);
+    }
+    return (await resp.json()) as {
+      ok: boolean;
+      provider: string;
+      model: string;
+      sample?: string;
+    };
+  },
 };
 
 const PROTECTED_AUTH_ERR = 'Please sign in or create an account to continue.';

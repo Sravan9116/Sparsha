@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -32,6 +33,8 @@ class Settings(BaseSettings):
     llm_model: str = "gemini-2.5-flash"
     llm_base_url: str = ""
     llm_timeout_seconds: float = 15.0
+    llm_max_retries: int = 2
+    llm_retry_backoff_seconds: float = 0.6
 
     # Neural Text-to-Speech configuration (edge | openai | elevenlabs)
     tts_provider: str = "edge"
@@ -49,6 +52,29 @@ class Settings(BaseSettings):
             if cleaned.endswith("/rest/v1"):
                 cleaned = cleaned[: -len("/rest/v1")].rstrip("/")
             self.supabase_url = cleaned
+
+        # Allow standard provider alias env vars ONLY if LLM_API_KEY was omitted
+        if not self.llm_api_key.strip():
+            provider = self.llm_provider.strip().lower()
+            if provider == "gemini":
+                alias = os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
+                if alias.strip():
+                    self.llm_api_key = alias.strip()
+            elif provider == "openai":
+                alias = os.getenv("OPENAI_API_KEY", "")
+                if alias.strip():
+                    self.llm_api_key = alias.strip()
+
+    @property
+    def llm_config_error(self) -> Optional[str]:
+        provider = self.llm_provider.strip().lower() or "gemini"
+        if not self.llm_model.strip():
+            return f"AI provider '{provider}' has an empty LLM_MODEL in backend/.env."
+        if provider != "ollama" and not self.llm_api_key.strip():
+            return (
+                f"AI provider '{provider}' is not configured: missing LLM_API_KEY in backend/.env."
+            )
+        return None
 
     @property
     def cors_origin_list(self) -> List[str]:

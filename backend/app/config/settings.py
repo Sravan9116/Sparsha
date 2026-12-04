@@ -43,6 +43,13 @@ class Settings(BaseSettings):
     def supabase_configured(self) -> bool:
         return bool(self.supabase_url and self.supabase_anon_key)
 
+    def model_post_init(self, __context: object) -> None:
+        if self.supabase_url:
+            cleaned = self.supabase_url.strip().rstrip("/")
+            if cleaned.endswith("/rest/v1"):
+                cleaned = cleaned[: -len("/rest/v1")].rstrip("/")
+            self.supabase_url = cleaned
+
     @property
     def llm_configured(self) -> bool:
         return bool(self.llm_api_key and self.llm_model)

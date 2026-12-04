@@ -1,0 +1,19 @@
+{
+  "id": "SC-26",
+  "title": "Returning from QUIET mode when user speaks again",
+  "language": "en",
+  "category": "transitions",
+  "turns": [
+    {
+      "user": "Leave me alone for a bit",
+      "expected_mode": "QUIET"
+    },
+    {
+      "user": "Hey, I'm back and want some advice now",
+      "expected_mode": "GUIDANCE"
+    }
+  ],
+  "expected_final_mode": "GUIDANCE",
+  "expected_safety_level": "none",
+  "evaluation_notes": "Follows state diagram Quiet -> Listening/Guidance when user returns."
+}

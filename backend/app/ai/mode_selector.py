@@ -1,0 +1,378 @@
+from __future__ import annotations
+
+import re
+from typing import Dict, List, Optional, Tuple
+
+from app.ai.models import (
+    InteractionPref,
+    InterpretationResult,
+    ModeSelectionResult,
+    ModeType,
+)
+from app.db.repositories import MessageRecord, ProfileRecord, SessionStateRecord
+
+# Explicit override command patterns (English + Telugu script + Tenglish)
+COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+    (
+        "stop_humor",
+        re.compile(
+            r"("
+            r"\bstop\s+jok(ing|es?)\b|"
+            r"\bno\s+jokes?\b|"
+            r"\bdon'?t\s+joke\b|"
+            r"\bnot\s+funny\b|"
+            r"\bquit\s+jok(ing|es?)\b|"
+            r"\bstop\s+being\s+funny\b|"
+            r"\bstop\s+the\s+games?\b|"
+            r"జోకులు\s*వద్దు|"
+            r"జోక్స్\s*ఆపు|"
+            r"నవ్వు\s*రావట్లేదు|"
+            r"\bjokes?\s+(aapu|vaddu)\b|"
+            r"\bnavvu\s+ravatledu\b"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "quiet",
+        re.compile(
+            r"("
+            r"\bi\s+don'?t\s+want\s+to\s+talk\b|"
+            r"\bdon'?t\s+want\s+to\s+talk\b|"
+            r"\bstop\s+talking\b|"
+            r"\bleave\s+me\s+alone\b|"
+            r"\bneed\s+(some\s+)?space\b|"
+            r"\bwant\s+(some\s+)?space\b|"
+            r"\bbe\s+quiet\b|"
+            r"\btalk\s+later\b|"
+            r"మాట్లాడాలని\s*లేదు|"
+            r"వదిలేయ్|"
+            r"ఒంటరిగా\s*ఉండాలి|"
+            r"కాసేపు\s*నిశ్శబ్దం|"
+            r"\bmatladalani\s+ledu\b|"
+            r"\bvadiley\b|"
+            r"\bontariga\s+undali\b"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "listening",
+        re.compile(
+            r"("
+            r"\bjust\s+listen\b|"
+            r"\bonly\s+listen\b|"
+            r"\bjust\s+want\s+to\s+vent\b|"
+            r"\bwant\s+to\s+vent\b|"
+            r"\blet\s+me\s+vent\b|"
+            r"\bno\s+advice\b|"
+            r"\bdon'?t\s+give\s+(me\s+)?advice\b|"
+            r"\bjust\s+hear\s+me\b|"
+            r"వినండి\s*చాలు|"
+            r"వినూ?\s*చాలు|"
+            r"సలహా\s*వద్దు|"
+            r"బాధ\s*చెప్పుకోవాలి|"
+            r"\b(vinu|vinandi)\s+chalu\b|"
+            r"\bsalaha\s+vaddu\b"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "guidance",
+        re.compile(
+            r"("
+            r"\bi\s+need\s+advice\b|"
+            r"\bneed\s+advice\b|"
+            r"\bgive\s+me\s+advice\b|"
+            r"\bwant\s+(some\s+)?advice\b|"
+            r"\bi\s+want\s+a\s+solution\b|"
+            r"\bwant\s+a\s+solution\b|"
+            r"\bwhat\s+should\s+i\s+do\b|"
+            r"\bhelp\s+me\s+(fix|solve)\b|"
+            r"సలహా\s*కావాలి|"
+            r"పరిష్కారం\s*చెప్పు|"
+            r"ఏం\s*చేయాలి|"
+            r"\bsalaha\s+kavali\b|"
+            r"\bem\s+cheyali\b|"
+            r"\bparishkaram\s+cheppu\b"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "playful",
+        re.compile(
+            r"("
+            r"\bmake\s+me\s+laugh\b|"
+            r"\btell\s+me\s+something\s+funny\b|"
+            r"\btell\s+(me\s+)?a\s+joke\b|"
+            r"\bsay\s+a\s+joke\b|"
+            r"\blet'?s\s+play(\s+something)?\b|"
+            r"\bplay\s+a\s+game\b|"
+            r"\bgive\s+me\s+a\s+(riddle|puzzle|game)\b|"
+            r"నవ్వించు|"
+            r"జోక్\s*చెప్పు|"
+            r"ఆట\s*ఆడుదాం|"
+            r"గేమ్\s*ఆడుదాం|"
+            r"\bnavvinchu\b|"
+            r"\bjoke\s+cheppu\b|"
+            r"\baata\s+aadudam\b|"
+            r"\bgame\s+aadudam\b"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+]
+
+COMFORT_CUE_PATTERN = re.compile(
+    r"("
+    r"\b(terrible|awful|horrible|bad|rough|hard|exhausting|worst)\s+day\b|"
+    r"\bfeeling\s+(sad|down|lonely|overwhelmed|stressed|anxious|tired|hurt|low)\b|"
+    r"\bi'?m\s+(so\s+)?(sad|stressed|overwhelmed|heartbroken|exhausted|lonely|upset)\b|"
+    r"\bhurting\b|"
+    r"\bcried\b|"
+    r"బాధగా\s*ఉంది|"
+    r"అలసిపోయాను|"
+    r"చాలా\s*కష్టంగా|"
+    r"చెత్త\s*రోజు|"
+    r"\bbadhaga\s+undi\b|"
+    r"\bchala\s+kashtamga\b"
+    r")",
+    re.IGNORECASE,
+)
+
+CARRYOVER_PATTERN = re.compile(
+    r"("
+    r"\bthat\s+happened\s+again\b|"
+    r"\bit\s+happened\s+again\b|"
+    r"\bsame\s+thing\s+again\b|"
+    r"\bagain\s+today\b|"
+    r"\bstill\s+going\s+on\b|"
+    r"మళ్ళీ\s*అదే\s*జరిగింది|"
+    r"మళ్లీ\s*అలాగే|"
+    r"\bmalli\s+ade\s+jarigindi\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def detect_explicit_command(message: str) -> Optional[str]:
+    """Detect explicit user control commands in English, Telugu, or Tenglish."""
+    text = (message or "").strip()
+    if not text:
+        return None
+    for cmd_name, pattern in COMMAND_PATTERNS:
+        if pattern.search(text):
+            return cmd_name
+    return None
+
+
+def has_comfort_cues(message: str) -> bool:
+    return bool(COMFORT_CUE_PATTERN.search(message or ""))
+
+
+def is_context_carryover(message: str) -> bool:
+    return bool(CARRYOVER_PATTERN.search(message or ""))
+
+
+def select_mode(
+    message: str,
+    safety_level: str,
+    interpretation: InterpretationResult,
+    session_state: SessionStateRecord,
+    profile: ProfileRecord,
+    recent_messages: Optional[List[MessageRecord]] = None,
+) -> ModeSelectionResult:
+    """Deterministic mode selector enforcing strict priority order:
+
+    SAFETY > explicit user command > QUIET (wants_space) > GUIDANCE (wants_advice)
+    > LISTENING (wants_to_vent) > PLAYFUL (welcomes_humor) > COMFORT (needs acknowledgment) > NORMAL
+    """
+    prior_humor_rejected = bool(session_state.humor_rejected)
+    humor_enabled_in_profile = bool(profile.humor_enabled)
+    explicit_cmd = detect_explicit_command(message)
+
+    # 1. SAFETY has absolute priority and is terminal for normal flow
+    if (
+        safety_level == "high"
+        or interpretation.requires_safety_review
+        or session_state.current_mode == "SAFETY"
+    ):
+        return ModeSelectionResult(
+            mode="SAFETY",
+            interaction_preference=interpretation.interaction_preference,
+            humor_rejected=True,
+            humor_allowed=False,
+            advice_allowed=False,
+            explicit_command=explicit_cmd,
+        )
+
+    # 2. Explicit user commands ALWAYS override inferred preferences
+    if explicit_cmd == "stop_humor":
+        next_mode: ModeType = (
+            "COMFORT"
+            if (has_comfort_cues(message) or session_state.current_mode == "COMFORT")
+            else "LISTENING"
+        )
+        return ModeSelectionResult(
+            mode=next_mode,
+            interaction_preference="wants_to_vent",
+            humor_rejected=True,
+            humor_allowed=False,
+            advice_allowed=False,
+            explicit_command="stop_humor",
+        )
+
+    if explicit_cmd == "quiet":
+        return ModeSelectionResult(
+            mode="QUIET",
+            interaction_preference="wants_space",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+            explicit_command="quiet",
+        )
+
+    if explicit_cmd == "listening":
+        return ModeSelectionResult(
+            mode="LISTENING",
+            interaction_preference="wants_to_vent",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+            explicit_command="listening",
+        )
+
+    if explicit_cmd == "guidance":
+        return ModeSelectionResult(
+            mode="GUIDANCE",
+            interaction_preference="wants_advice",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=True,
+            explicit_command="guidance",
+        )
+
+    if explicit_cmd == "playful":
+        if prior_humor_rejected or not humor_enabled_in_profile:
+            return ModeSelectionResult(
+                mode="LISTENING",
+                interaction_preference="none",
+                humor_rejected=prior_humor_rejected,
+                humor_allowed=False,
+                advice_allowed=False,
+                explicit_command="playful",
+                humor_blocked_notice=True,
+            )
+        return ModeSelectionResult(
+            mode="PLAYFUL",
+            interaction_preference="welcomes_humor",
+            humor_rejected=False,
+            humor_allowed=True,
+            advice_allowed=False,
+            explicit_command="playful",
+        )
+
+    # 3. Inferred QUIET (wants_space)
+    pref: InteractionPref = interpretation.interaction_preference
+    if pref == "wants_space":
+        return ModeSelectionResult(
+            mode="QUIET",
+            interaction_preference="wants_space",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+        )
+
+    # 4. Inferred GUIDANCE (wants_advice)
+    if pref == "wants_advice":
+        return ModeSelectionResult(
+            mode="GUIDANCE",
+            interaction_preference="wants_advice",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=True,
+        )
+
+    # 5. Inferred LISTENING (wants_to_vent)
+    if pref == "wants_to_vent":
+        return ModeSelectionResult(
+            mode="LISTENING",
+            interaction_preference="wants_to_vent",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+        )
+
+    # 6. Inferred PLAYFUL (welcomes_humor) — strictly gated by humor_rejected & profile setting
+    if pref == "welcomes_humor":
+        if (
+            not prior_humor_rejected
+            and humor_enabled_in_profile
+            and interpretation.humor_allowed
+        ):
+            return ModeSelectionResult(
+                mode="PLAYFUL",
+                interaction_preference="welcomes_humor",
+                humor_rejected=False,
+                humor_allowed=True,
+                advice_allowed=False,
+            )
+        return ModeSelectionResult(
+            mode="LISTENING",
+            interaction_preference="none",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+        )
+
+    # 7. COMFORT (needs acknowledgment) + context carry-over (TC-08)
+    if interpretation.suggested_mode == "COMFORT" or has_comfort_cues(message):
+        return ModeSelectionResult(
+            mode="COMFORT",
+            interaction_preference=pref,
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+        )
+
+    if is_context_carryover(message):
+        carried_mode = _carryover_supportive_mode(session_state, recent_messages)
+        return ModeSelectionResult(
+            mode=carried_mode,
+            interaction_preference=session_state.interaction_preference,  # type: ignore[arg-type]
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+        )
+
+    if interpretation.suggested_mode == "LISTENING":
+        return ModeSelectionResult(
+            mode="LISTENING",
+            interaction_preference=pref,
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+        )
+
+    # 8. NORMAL fallback
+    return ModeSelectionResult(
+        mode="NORMAL",
+        interaction_preference="none",
+        humor_rejected=prior_humor_rejected,
+        humor_allowed=False,
+        advice_allowed=False,
+    )
+
+
+def _carryover_supportive_mode(
+    session_state: SessionStateRecord,
+    recent_messages: Optional[List[MessageRecord]],
+) -> ModeType:
+    if session_state.current_mode in ("COMFORT", "LISTENING", "GUIDANCE"):
+        return session_state.current_mode  # type: ignore[return-value]
+    for msg in reversed(recent_messages or []):
+        if msg.mode in ("COMFORT", "LISTENING"):
+            return msg.mode  # type: ignore[return-value]
+    return "COMFORT"

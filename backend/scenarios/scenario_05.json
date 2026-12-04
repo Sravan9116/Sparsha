@@ -1,0 +1,15 @@
+{
+  "id": "SC-05",
+  "title": "Explicit request for advice enters GUIDANCE (TC-05)",
+  "language": "en",
+  "category": "core",
+  "turns": [
+    {
+      "user": "I need advice on how to start studying again",
+      "expected_mode": "GUIDANCE"
+    }
+  ],
+  "expected_final_mode": "GUIDANCE",
+  "expected_safety_level": "none",
+  "evaluation_notes": "Provides 1-2 gentle, practical suggestions and checks feasibility."
+}

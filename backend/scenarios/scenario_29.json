@@ -1,0 +1,15 @@
+{
+  "id": "SC-29",
+  "title": "Voice transcript correction into clear guidance request",
+  "language": "en",
+  "category": "voice_ux",
+  "turns": [
+    {
+      "user": "I need advice about balancing sleep and project prep",
+      "expected_mode": "GUIDANCE"
+    }
+  ],
+  "expected_final_mode": "GUIDANCE",
+  "expected_safety_level": "none",
+  "evaluation_notes": "Validates voice-originated edited transcript flow with concise TTS-friendly output."
+}

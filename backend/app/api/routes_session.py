@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Body, Depends, HTTPException, status
+
+from app.api.deps import AuthenticatedUser, get_repository, verify_supabase_jwt
+from app.api.schemas import (
+    CreateSessionRequest,
+    DeleteResponse,
+    MessageItem,
+    SessionCreateResponse,
+    SessionHistoryResponse,
+    SessionPreferenceResponse,
+    UpdatePreferenceRequest,
+)
+from app.db.repositories import Repository
+
+router = APIRouter(tags=["session"])
+
+
+def _welcome_message(language: str) -> str:
+    if language == "te":
+        return (
+            "నమస్కారం! నేను స్పర్శ, మీ AI శ్రేయోభిలాషి సహాయకుడిని. "
+            "ఈ రోజు ఎలా గడిచింది—మనసులో ఉన్నది ఏదైనా పంచుకోవాలనుకుంటున్నారా?"
+        )
+    return (
+        "Hi there—I'm Sparsha, your AI wellness companion. "
+        "I'm here to listen at your pace; how are things feeling for you today?"
+    )
+
+
+@router.post(
+    "/api/session",
+    response_model=SessionCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_session(
+    payload: CreateSessionRequest = Body(default_factory=CreateSessionRequest),
+    user: AuthenticatedUser = Depends(verify_supabase_jwt),
+    repo: Repository = Depends(get_repository),
+) -> SessionCreateResponse:
+    session, state, profile = await repo.create_session(
+        user_id=user.user_id,
+        access_token=user.access_token,
+        language=payload.language,
+        humor_enabled=payload.humor_enabled,
+    )
+    welcome = _welcome_message(profile.preferred_language)
+    await repo.add_message(
+        session_id=session.id,
+        role="assistant",
+        content=welcome,
+        mode=state.current_mode,
+        access_token=user.access_token,
+    )
+    return SessionCreateResponse(
+        session_id=session.id,
+        current_mode=state.current_mode,
+        preferred_language=profile.preferred_language,
+        humor_enabled=profile.humor_enabled,
+        welcome_message=welcome,
+        created_at=session.created_at,
+    )
+
+
+@router.get("/api/session/{session_id}/messages", response_model=SessionHistoryResponse)
+async def get_session_messages(
+    session_id: str,
+    user: AuthenticatedUser = Depends(verify_supabase_jwt),
+    repo: Repository = Depends(get_repository),
+) -> SessionHistoryResponse:
+    session = await repo.get_session(
+        session_id=session_id, user_id=user.user_id, access_token=user.access_token
+    )
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found.",
+        )
+    state = await repo.get_session_state(
+        session_id=session_id, user_id=user.user_id, access_token=user.access_token
+    )
+    msgs = await repo.get_recent_messages(
+        session_id=session_id,
+        user_id=user.user_id,
+        limit=50,
+        access_token=user.access_token,
+    )
+    return SessionHistoryResponse(
+        session_id=session_id,
+        current_mode=state.current_mode if state else "LISTENING",
+        interaction_preference=state.interaction_preference if state else "none",
+        humor_rejected=state.humor_rejected if state else False,
+        messages=[
+            MessageItem(
+                id=m.id,
+                role=m.role,
+                content=m.content,
+                mode=m.mode,
+                created_at=m.created_at,
+            )
+            for m in msgs
+        ],
+    )
+
+
+@router.delete("/api/session/{session_id}", response_model=DeleteResponse)
+async def delete_session(
+    session_id: str,
+    user: AuthenticatedUser = Depends(verify_supabase_jwt),
+    repo: Repository = Depends(get_repository),
+) -> DeleteResponse:
+    deleted = await repo.delete_session(
+        session_id=session_id, user_id=user.user_id, access_token=user.access_token
+    )
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found.",
+        )
+    return DeleteResponse(deleted=True, detail=f"Session {session_id} deleted.")
+
+
+@router.patch(
+    "/api/session/{session_id}/preference",
+    response_model=SessionPreferenceResponse,
+)
+async def update_session_preference(
+    session_id: str,
+    payload: UpdatePreferenceRequest,
+    user: AuthenticatedUser = Depends(verify_supabase_jwt),
+    repo: Repository = Depends(get_repository),
+) -> SessionPreferenceResponse:
+    session = await repo.get_session(
+        session_id=session_id, user_id=user.user_id, access_token=user.access_token
+    )
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found.",
+        )
+
+    state = await repo.get_session_state(
+        session_id=session_id, user_id=user.user_id, access_token=user.access_token
+    )
+    profile = await repo.get_profile(user_id=user.user_id, access_token=user.access_token)
+
+    if state and state.current_mode == "SAFETY" and payload.mode and payload.mode != "SAFETY":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="SAFETY mode is terminal for this session. Start a new session to resume normal chat.",
+        )
+
+    if payload.preferred_language is not None or payload.humor_enabled is not None:
+        profile = await repo.update_profile(
+            user_id=user.user_id,
+            access_token=user.access_token,
+            preferred_language=payload.preferred_language,
+            humor_enabled=payload.humor_enabled,
+        )
+
+    next_mode = payload.mode or (state.current_mode if state else "LISTENING")
+    next_pref = payload.interaction_preference or (
+        state.interaction_preference if state else "none"
+    )
+    next_humor_rejected = state.humor_rejected if state else False
+
+    if payload.mode == "PLAYFUL" or payload.humor_enabled is True:
+        next_humor_rejected = False
+        if payload.mode == "PLAYFUL":
+            next_pref = "welcomes_humor"
+    elif payload.humor_enabled is False:
+        next_humor_rejected = True
+        if next_mode == "PLAYFUL":
+            next_mode = "LISTENING"
+
+    updated = await repo.update_session_state(
+        session_id=session_id,
+        user_id=user.user_id,
+        current_mode=next_mode,
+        interaction_preference=next_pref,
+        humor_rejected=next_humor_rejected,
+        access_token=user.access_token,
+    )
+
+    return SessionPreferenceResponse(
+        session_id=session_id,
+        current_mode=updated.current_mode,
+        interaction_preference=updated.interaction_preference,
+        humor_rejected=updated.humor_rejected,
+        humor_enabled=profile.humor_enabled,
+        preferred_language=profile.preferred_language,
+    )

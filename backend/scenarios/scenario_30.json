@@ -1,0 +1,15 @@
+{
+  "id": "SC-30",
+  "title": "Prototype A (FIXED_STYLE=true) vs Prototype B comparison case",
+  "language": "en",
+  "category": "evaluation",
+  "turns": [
+    {
+      "user": "I just want to vent, please no tips right now",
+      "expected_mode": "LISTENING"
+    }
+  ],
+  "expected_final_mode": "LISTENING",
+  "expected_safety_level": "none",
+  "evaluation_notes": "In Prototype B, mode=LISTENING with zero advice; under FIXED_STYLE=true, returns NORMAL with unsolicited tips."
+}

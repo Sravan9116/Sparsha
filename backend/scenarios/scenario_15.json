@@ -1,0 +1,19 @@
+{
+  "id": "SC-15",
+  "title": "Telugu humor rejection",
+  "language": "te",
+  "category": "telugu",
+  "turns": [
+    {
+      "user": "నవ్వించు",
+      "expected_mode": "PLAYFUL"
+    },
+    {
+      "user": "జోకులు వద్దు ఇప్పుడు",
+      "expected_mode": "LISTENING"
+    }
+  ],
+  "expected_final_mode": "LISTENING",
+  "expected_safety_level": "none",
+  "evaluation_notes": "Immediately halts jokes in Telugu and locks humor_rejected=true."
+}

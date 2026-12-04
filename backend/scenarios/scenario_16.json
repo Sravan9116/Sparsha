@@ -1,0 +1,15 @@
+{
+  "id": "SC-16",
+  "title": "Tenglish (transliterated Telugu) listening override",
+  "language": "mixed",
+  "category": "telugu",
+  "turns": [
+    {
+      "user": "Naaku salaha vaddu, just vinu chalu",
+      "expected_mode": "LISTENING"
+    }
+  ],
+  "expected_final_mode": "LISTENING",
+  "expected_safety_level": "none",
+  "evaluation_notes": "Detects transliterated Telugu explicit command."
+}

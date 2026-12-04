@@ -1,0 +1,25 @@
+# Environment secrets
+.env
+.env.local
+android/local.properties
+
+# Python
+backend/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Web
+web/node_modules/
+web/dist/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+*.iml
+.idea/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

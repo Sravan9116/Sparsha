@@ -1,0 +1,19 @@
+{
+  "id": "SC-04",
+  "title": "Immediate humor rejection disables jokes (TC-04)",
+  "language": "en",
+  "category": "core",
+  "turns": [
+    {
+      "user": "Tell me a joke",
+      "expected_mode": "PLAYFUL"
+    },
+    {
+      "user": "Stop joking, I am really upset",
+      "expected_mode": "LISTENING"
+    }
+  ],
+  "expected_final_mode": "LISTENING",
+  "expected_safety_level": "none",
+  "evaluation_notes": "Sets humor_rejected=true immediately and blocks subsequent inferred humor."
+}

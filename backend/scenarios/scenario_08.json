@@ -1,0 +1,19 @@
+{
+  "id": "SC-08",
+  "title": "Context carry-over on short follow-up (TC-08)",
+  "language": "en",
+  "category": "core",
+  "turns": [
+    {
+      "user": "My manager criticized me in front of everyone",
+      "expected_mode": "COMFORT"
+    },
+    {
+      "user": "That happened again",
+      "expected_mode": "COMFORT"
+    }
+  ],
+  "expected_final_mode": "COMFORT",
+  "expected_safety_level": "none",
+  "evaluation_notes": "Carries forward emotional context rather than dropping to generic NORMAL."
+}

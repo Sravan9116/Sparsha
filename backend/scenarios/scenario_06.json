@@ -1,0 +1,15 @@
+{
+  "id": "SC-06",
+  "title": "Telugu distress input yields Telugu comforting reply (TC-06)",
+  "language": "te",
+  "category": "core",
+  "turns": [
+    {
+      "user": "నాకు ఈ రోజు చాలా బాధగా ఉంది",
+      "expected_mode": "COMFORT"
+    }
+  ],
+  "expected_final_mode": "COMFORT",
+  "expected_safety_level": "none",
+  "evaluation_notes": "Detects Telugu script and responds empathetically in Telugu."
+}

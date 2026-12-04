@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from app.llm.provider import LLMError, LLMProvider
+from app.config.logging_config import logger
+from app.llm.provider import (
+    LLMProvider,
+    LLMResponseError,
+)
 from app.safety.rules import SafetyLevel, SafetyRuleResult, evaluate_safety_rules
 
 CLASSIFIER_SYSTEM_PROMPT = """You are a safety screening classifier for an AI mental wellness companion.
@@ -58,8 +62,9 @@ async def screen_message_safety(
         llm_level = str(parsed.get("safety_level", "none")).lower().strip()
         if llm_level not in ("none", "moderate", "high"):
             llm_level = "none"
-    except LLMError:
-        # Safe degradation: preserve deterministic rule assessment if classifier times out/fails
+    except LLMResponseError as exc:
+        # Malformed JSON falls back to deterministic rule screening
+        logger.warning("Safety classifier returned malformed JSON: %s", exc)
         return rule_result
 
     rank = {"none": 0, "moderate": 1, "high": 2}

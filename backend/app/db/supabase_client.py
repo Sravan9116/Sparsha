@@ -10,6 +10,9 @@ from app.db.repositories import (
     ProfileRecord,
     SessionRecord,
     SessionStateRecord,
+    UserTaskLogRecord,
+    WellnessTaskRecord,
+    utc_now_iso,
 )
 
 
@@ -78,6 +81,8 @@ class SupabaseRepository:
         access_token: Optional[str] = None,
         preferred_language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> ProfileRecord:
         rows = await self._request(
             "GET",
@@ -92,6 +97,10 @@ class SupabaseRepository:
                 updates["preferred_language"] = preferred_language
             if humor_enabled is not None and humor_enabled != row.get("humor_enabled"):
                 updates["humor_enabled"] = humor_enabled
+            if full_name and not row.get("full_name"):
+                updates["full_name"] = full_name
+            if email and not row.get("email"):
+                updates["email"] = email
             if updates:
                 updated = await self._request(
                     "PATCH",
@@ -106,6 +115,8 @@ class SupabaseRepository:
 
         payload: Dict[str, Any] = {
             "id": user_id,
+            "full_name": full_name or "",
+            "email": email,
             "preferred_language": preferred_language or "en",
             "humor_enabled": True if humor_enabled is None else humor_enabled,
         }
@@ -119,26 +130,62 @@ class SupabaseRepository:
         return self._to_profile(created[0])
 
     async def get_profile(
-        self, user_id: str, access_token: Optional[str] = None
+        self,
+        user_id: str,
+        access_token: Optional[str] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> ProfileRecord:
-        return await self.ensure_profile(user_id, access_token=access_token)
+        return await self.ensure_profile(
+            user_id,
+            access_token=access_token,
+            full_name=full_name,
+            email=email,
+        )
 
     async def update_profile(
         self,
         user_id: str,
         access_token: Optional[str] = None,
+        full_name: Optional[str] = None,
+        avatar_url: Optional[str] = None,
         preferred_language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
         voice_pref: Optional[str] = None,
+        preferred_voice_id: Optional[str] = None,
+        speech_rate: Optional[float] = None,
+        language_mode: Optional[str] = None,
+        response_length: Optional[str] = None,
+        sound_enabled: Optional[bool] = None,
+        games_enabled: Optional[bool] = None,
+        tasks_enabled: Optional[bool] = None,
     ) -> ProfileRecord:
         await self.ensure_profile(user_id, access_token=access_token)
         updates: Dict[str, Any] = {}
+        if full_name is not None:
+            updates["full_name"] = full_name
+        if avatar_url is not None:
+            updates["avatar_url"] = avatar_url
         if preferred_language is not None:
             updates["preferred_language"] = preferred_language
         if humor_enabled is not None:
             updates["humor_enabled"] = humor_enabled
         if voice_pref is not None:
             updates["voice_pref"] = voice_pref
+        if preferred_voice_id is not None:
+            updates["preferred_voice_id"] = preferred_voice_id
+        if speech_rate is not None:
+            updates["speech_rate"] = round(float(speech_rate), 2)
+        if language_mode is not None:
+            updates["language_mode"] = language_mode
+        if response_length is not None:
+            updates["response_length"] = response_length
+        if sound_enabled is not None:
+            updates["sound_enabled"] = sound_enabled
+        if games_enabled is not None:
+            updates["games_enabled"] = games_enabled
+        if tasks_enabled is not None:
+            updates["tasks_enabled"] = tasks_enabled
         if not updates:
             return await self.get_profile(user_id, access_token=access_token)
         rows = await self._request(
@@ -157,12 +204,16 @@ class SupabaseRepository:
         access_token: Optional[str] = None,
         language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> tuple[SessionRecord, SessionStateRecord, ProfileRecord]:
         profile = await self.ensure_profile(
             user_id,
             access_token=access_token,
             preferred_language=language,
             humor_enabled=humor_enabled,
+            full_name=full_name,
+            email=email,
         )
         session_rows = await self._request(
             "POST",
@@ -186,6 +237,25 @@ class SupabaseRepository:
         )
         state = self._to_state(state_rows[0])
         return session, state, profile
+
+    async def list_sessions(
+        self,
+        user_id: str,
+        limit: int = 20,
+        access_token: Optional[str] = None,
+    ) -> List[SessionRecord]:
+        rows = await self._request(
+            "GET",
+            "sessions",
+            access_token=access_token,
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "*",
+                "order": "created_at.desc",
+                "limit": str(limit),
+            },
+        )
+        return [self._to_session(r) for r in (rows or [])]
 
     async def get_session(
         self, session_id: str, user_id: str, access_token: Optional[str] = None
@@ -325,31 +395,151 @@ class SupabaseRepository:
             for r in (rows or [])
         ]
 
+    async def list_wellness_tasks(
+        self, access_token: Optional[str] = None
+    ) -> List[WellnessTaskRecord]:
+        rows = await self._request(
+            "GET",
+            "wellness_tasks",
+            access_token=access_token,
+            params={
+                "is_active": "eq.true",
+                "select": "*",
+                "order": "sort_order.asc",
+            },
+        )
+        return [
+            WellnessTaskRecord(
+                id=str(r["id"]),
+                category=str(r["category"]),
+                duration_seconds=int(r.get("duration_seconds", 60)),
+                title_en=str(r["title_en"]),
+                title_te=str(r["title_te"]),
+                description_en=str(r["description_en"]),
+                description_te=str(r["description_te"]),
+                steps_en=list(r.get("steps_en") or []),
+                steps_te=list(r.get("steps_te") or []),
+                is_active=bool(r.get("is_active", True)),
+                sort_order=int(r.get("sort_order", 0)),
+            )
+            for r in (rows or [])
+        ]
+
+    async def list_user_task_logs(
+        self,
+        user_id: str,
+        limit: int = 50,
+        access_token: Optional[str] = None,
+    ) -> List[UserTaskLogRecord]:
+        rows = await self._request(
+            "GET",
+            "user_task_logs",
+            access_token=access_token,
+            params={
+                "user_id": f"eq.{user_id}",
+                "select": "*",
+                "order": "started_at.desc",
+                "limit": str(limit),
+            },
+        )
+        return [self._to_task_log(r) for r in (rows or [])]
+
+    async def upsert_user_task_log(
+        self,
+        user_id: str,
+        task_id: str,
+        status: str,
+        log_id: Optional[str] = None,
+        note: Optional[str] = None,
+        duration_spent_seconds: Optional[int] = None,
+        access_token: Optional[str] = None,
+    ) -> UserTaskLogRecord:
+        now = utc_now_iso()
+        if log_id:
+            updates: Dict[str, Any] = {"status": status}
+            if note is not None:
+                updates["note"] = note
+            if duration_spent_seconds is not None:
+                updates["duration_spent_seconds"] = duration_spent_seconds
+            if status == "completed":
+                updates["completed_at"] = now
+            rows = await self._request(
+                "PATCH",
+                "user_task_logs",
+                access_token=access_token,
+                params={"id": f"eq.{log_id}", "user_id": f"eq.{user_id}"},
+                json_body=updates,
+                prefer="return=representation",
+            )
+            if rows:
+                return self._to_task_log(rows[0])
+
+        payload: Dict[str, Any] = {
+            "user_id": user_id,
+            "task_id": task_id,
+            "status": status,
+            "note": note,
+            "duration_spent_seconds": duration_spent_seconds,
+            "completed_at": now if status == "completed" else None,
+        }
+        rows = await self._request(
+            "POST",
+            "user_task_logs",
+            access_token=access_token,
+            json_body=payload,
+            prefer="return=representation",
+        )
+        return self._to_task_log(rows[0])
+
     async def delete_all_user_data(
         self, user_id: str, access_token: Optional[str] = None
     ) -> None:
-        # Delete all sessions (cascades messages + session_states) and profile via user JWT
+        await self._request(
+            "DELETE",
+            "user_task_logs",
+            access_token=access_token,
+            params={"user_id": f"eq.{user_id}"},
+        )
         await self._request(
             "DELETE",
             "sessions",
             access_token=access_token,
             params={"user_id": f"eq.{user_id}"},
         )
-        await self._request(
-            "DELETE",
-            "profiles",
-            access_token=access_token,
-            params={"id": f"eq.{user_id}"},
-        )
 
     @staticmethod
     def _to_profile(row: Dict[str, Any]) -> ProfileRecord:
         return ProfileRecord(
             id=str(row["id"]),
+            full_name=str(row.get("full_name") or ""),
+            email=row.get("email"),
+            avatar_url=row.get("avatar_url"),
             preferred_language=row.get("preferred_language", "en"),
             humor_enabled=bool(row.get("humor_enabled", True)),
             voice_pref=row.get("voice_pref", "orb"),
+            preferred_voice_id=str(row.get("preferred_voice_id") or "en-IN-NeerjaExpressiveNeural"),
+            speech_rate=float(row.get("speech_rate") if row.get("speech_rate") is not None else 1.0),
+            language_mode=str(row.get("language_mode") or "auto"),
+            response_length=str(row.get("response_length") or "short"),
+            sound_enabled=bool(row.get("sound_enabled", True)),
+            games_enabled=bool(row.get("games_enabled", True)),
+            tasks_enabled=bool(row.get("tasks_enabled", True)),
             created_at=str(row.get("created_at", "")),
+            updated_at=str(row.get("updated_at", row.get("created_at", ""))),
+        )
+
+    @staticmethod
+    def _to_task_log(row: Dict[str, Any]) -> UserTaskLogRecord:
+        return UserTaskLogRecord(
+            id=str(row["id"]),
+            user_id=str(row["user_id"]),
+            task_id=str(row["task_id"]),
+            status=str(row["status"]),
+            note=row.get("note"),
+            duration_spent_seconds=row.get("duration_spent_seconds"),
+            started_at=str(row.get("started_at", "")),
+            completed_at=row.get("completed_at"),
+            updated_at=str(row.get("updated_at", row.get("started_at", ""))),
         )
 
     @staticmethod

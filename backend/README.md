@@ -26,7 +26,7 @@ Set `FIXED_STYLE=true` in `.env` to run **Prototype A** (fixed uniform advice-gi
 
 ## API Verification (`curl` Examples)
 
-Set your Supabase user JWT (`$TOKEN`) from an anonymous or email sign-in:
+Set your verified Supabase user JWT (`$TOKEN`) from an email/password sign-in:
 
 ```powershell
 $TOKEN = "<your-supabase-user-jwt>"
@@ -35,7 +35,10 @@ $BASE = "http://127.0.0.1:8000"
 # 1. Health Check (public)
 curl.exe -s "$BASE/api/health"
 
-# 2. Create Session
+# 2. List User Sessions (chat history)
+curl.exe -s "$BASE/api/sessions" -H "Authorization: Bearer $TOKEN"
+
+# 3. Create Session
 curl.exe -s -X POST "$BASE/api/session" `
   -H "Authorization: Bearer $TOKEN" `
   -H "Content-Type: application/json" `

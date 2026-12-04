@@ -2,36 +2,81 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional, Protocol
+import time
+from typing import Any, AsyncIterator, Dict, List, Optional, Protocol
 
 import httpx
 
+from app.config.logging_config import logger
 from app.config.settings import Settings
 
 
 class LLMError(Exception):
     """Base exception for LLM provider failures."""
 
+    error_code = "llm_error"
+    http_status = 502
+    retryable = True
+
+
+class LLMNotConfiguredError(LLMError):
+    """Raised when required LLM credentials or model configuration are missing."""
+
+    error_code = "llm_not_configured"
+    http_status = 503
+    retryable = False
+
+
+class LLMAuthError(LLMError):
+    """Raised when upstream AI provider rejects authentication credentials."""
+
+    error_code = "llm_auth_failed"
+    http_status = 503
+    retryable = False
+
+
+class LLMRateLimitError(LLMError):
+    """Raised when upstream AI provider enforces a rate limit / quota cap."""
+
+    error_code = "llm_rate_limited"
+    http_status = 429
+    retryable = True
+
 
 class LLMUnavailableError(LLMError):
-    """Raised when no LLM API key/provider is configured or endpoint fails."""
+    """Raised when the upstream AI endpoint cannot be reached or fails (5xx)."""
+
+    error_code = "llm_unavailable"
+    http_status = 503
+    retryable = True
 
 
 class LLMTimeoutError(LLMError):
     """Raised when the upstream LLM request exceeds timeout."""
 
+    error_code = "llm_timeout"
+    http_status = 504
+    retryable = True
+
 
 class LLMResponseError(LLMError):
-    """Raised when the upstream LLM returns malformed output."""
+    """Raised when the upstream LLM returns malformed or empty output."""
+
+    error_code = "llm_invalid_response"
+    http_status = 502
+    retryable = True
 
 
 class LLMProvider(Protocol):
+    provider_name: str
+    model_name: str
+
     async def generate_text(
         self,
         system_prompt: str,
         messages: List[Dict[str, str]],
-        temperature: float = 0.6,
-        max_tokens: int = 300,
+        temperature: float = 0.7,
+        max_tokens: int = 400,
     ) -> str: ...
 
     async def generate_json(
@@ -39,7 +84,7 @@ class LLMProvider(Protocol):
         system_prompt: str,
         messages: List[Dict[str, str]],
         temperature: float = 0.1,
-        max_tokens: int = 300,
+        max_tokens: int = 320,
     ) -> Dict[str, Any]: ...
 
 
@@ -61,29 +106,84 @@ def _extract_json_object(raw: str) -> Dict[str, Any]:
     return parsed
 
 
+def _map_http_status_error(
+    provider: str, status_code: int, detail_hint: str = ""
+) -> LLMError:
+    suffix = f" ({detail_hint})" if detail_hint else ""
+    if status_code in (401, 403):
+        return LLMAuthError(
+            f"{provider} rejected the API key (HTTP {status_code}). Check LLM_API_KEY in backend/.env{suffix}."
+        )
+    if status_code == 429:
+        return LLMRateLimitError(
+            f"{provider} rate limit exceeded (HTTP 429). Please wait a moment and retry{suffix}."
+        )
+    if status_code in (400, 404, 422):
+        return LLMResponseError(
+            f"{provider} rejected the request (HTTP {status_code}){suffix}."
+        )
+    return LLMUnavailableError(
+        f"{provider} service error (HTTP {status_code}){suffix}."
+    )
+
+
+def _extract_upstream_error_detail(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict):
+                return str(err.get("message", ""))[:160]
+            if isinstance(err, str):
+                return err[:160]
+    except Exception:
+        pass
+    return ""
+
+
 class GeminiAdapter:
     """Async adapter for Google Gemini REST API."""
 
-    def __init__(self, api_key: str, model: str, timeout_seconds: float = 12.0) -> None:
-        self.api_key = api_key
-        self.model = model
+    provider_name = "gemini"
+
+    def __init__(self, api_key: str, model: str, timeout_seconds: float = 15.0) -> None:
+        self.api_key = api_key.strip()
+        self.model = model.strip()
+        self.model_name = self.model
         self.timeout_seconds = timeout_seconds
+
+    def _build_contents(self, messages: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+        # Gemini expects non-empty alternating user/model turns
+        contents: List[Dict[str, Any]] = []
+        for m in messages:
+            text = (m.get("content") or "").strip()
+            if not text:
+                continue
+            role = "model" if m.get("role") == "assistant" else "user"
+            if contents and contents[-1]["role"] == role:
+                contents[-1]["parts"][0]["text"] += f"\n{text}"
+            else:
+                contents.append({"role": role, "parts": [{"text": text}]})
+
+        if not contents:
+            contents.append({"role": "user", "parts": [{"text": "Hello"}]})
+        elif contents[0]["role"] == "model":
+            # Ensure conversation starts with user turn for Gemini API compatibility
+            contents.insert(0, {"role": "user", "parts": [{"text": "(Session started)"}]})
+        return contents
 
     async def generate_text(
         self,
         system_prompt: str,
         messages: List[Dict[str, str]],
-        temperature: float = 0.6,
-        max_tokens: int = 300,
+        temperature: float = 0.7,
+        max_tokens: int = 400,
         json_mode: bool = False,
     ) -> str:
         if not self.api_key:
-            raise LLMUnavailableError("LLM_API_KEY is not configured")
-
-        contents: List[Dict[str, Any]] = []
-        for m in messages:
-            role = "model" if m.get("role") == "assistant" else "user"
-            contents.append({"role": role, "parts": [{"text": m.get("content", "")}]})
+            raise LLMNotConfiguredError(
+                "AI provider 'gemini' is not configured: missing LLM_API_KEY in backend/.env."
+            )
 
         generation_config: Dict[str, Any] = {
             "temperature": temperature,
@@ -94,7 +194,7 @@ class GeminiAdapter:
 
         payload: Dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents or [{"role": "user", "parts": [{"text": "Hello"}]}],
+            "contents": self._build_contents(messages),
             "generationConfig": generation_config,
         }
 
@@ -103,36 +203,54 @@ class GeminiAdapter:
             f"{self.model}:generateContent"
         )
 
+        started = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 resp = await client.post(
                     url,
-                    params={"key": self.api_key},
+                    headers={
+                        "x-goog-api-key": self.api_key,
+                        "Content-Type": "application/json",
+                    },
                     json=payload,
                 )
-                resp.raise_for_status()
-                data = resp.json()
         except httpx.TimeoutException as exc:
-            raise LLMTimeoutError("Gemini request timed out") from exc
+            logger.error("LLM request timeout | provider=gemini model=%s", self.model)
+            raise LLMTimeoutError("Gemini request timed out. Please retry.") from exc
         except httpx.HTTPError as exc:
-            raise LLMUnavailableError(f"Gemini request failed: {exc}") from exc
+            logger.error("LLM network error | provider=gemini model=%s err=%s", self.model, exc)
+            raise LLMUnavailableError(f"Could not reach Gemini API: {exc}") from exc
+
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "LLM API response | provider=gemini model=%s json=%s status=%s duration_ms=%d",
+            self.model,
+            json_mode,
+            resp.status_code,
+            elapsed_ms,
+        )
+
+        if resp.status_code >= 400:
+            detail = _extract_upstream_error_detail(resp)
+            raise _map_http_status_error("Gemini", resp.status_code, detail)
 
         try:
+            data = resp.json()
             candidates = data.get("candidates") or []
             parts = candidates[0]["content"]["parts"]
             text = "".join(p.get("text", "") for p in parts).strip()
             if not text:
-                raise LLMResponseError("Gemini returned empty text")
+                raise LLMResponseError("Gemini returned an empty response.")
             return text
-        except (IndexError, KeyError, TypeError) as exc:
-            raise LLMResponseError(f"Unexpected Gemini response structure: {exc}") from exc
+        except (IndexError, KeyError, TypeError, ValueError) as exc:
+            raise LLMResponseError(f"Unexpected Gemini response format: {exc}") from exc
 
     async def generate_json(
         self,
         system_prompt: str,
         messages: List[Dict[str, str]],
         temperature: float = 0.1,
-        max_tokens: int = 300,
+        max_tokens: int = 320,
     ) -> Dict[str, Any]:
         raw = await self.generate_text(
             system_prompt=system_prompt,
@@ -143,39 +261,100 @@ class GeminiAdapter:
         )
         return _extract_json_object(raw)
 
+    async def generate_text_stream(
+        self,
+        system_prompt: str,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.7,
+        max_tokens: int = 400,
+    ) -> AsyncIterator[str]:
+        if not self.api_key:
+            raise LLMNotConfiguredError(
+                "AI provider 'gemini' is not configured: missing LLM_API_KEY in backend/.env."
+            )
+        payload: Dict[str, Any] = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": self._build_contents(messages),
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+        }
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{self.model}:streamGenerateContent?alt=sse"
+        )
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                async with client.stream(
+                    "POST",
+                    url,
+                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+                    json=payload,
+                ) as resp:
+                    if resp.status_code >= 400:
+                        await resp.aread()
+                        detail = _extract_upstream_error_detail(resp)
+                        raise _map_http_status_error("Gemini", resp.status_code, detail)
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw_data = line[5:].strip()
+                        if not raw_data or raw_data == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(raw_data)
+                            parts = chunk["candidates"][0]["content"]["parts"]
+                            delta = "".join(p.get("text", "") for p in parts)
+                            if delta:
+                                yield delta
+                        except (KeyError, IndexError, TypeError, ValueError):
+                            continue
+        except httpx.TimeoutException as exc:
+            raise LLMTimeoutError("Gemini streaming timed out. Please retry.") from exc
+        except httpx.HTTPError as exc:
+            raise LLMUnavailableError(f"Could not reach Gemini API: {exc}") from exc
+
 
 class OpenAICompatAdapter:
-    """Async adapter for OpenAI-compatible chat completions APIs."""
+    """Async adapter for OpenAI-compatible chat completions APIs (OpenAI, Groq, OpenRouter, Ollama)."""
 
     def __init__(
         self,
+        provider_name: str,
         api_key: str,
         model: str,
         base_url: str = "",
-        timeout_seconds: float = 12.0,
+        timeout_seconds: float = 15.0,
+        require_api_key: bool = True,
     ) -> None:
-        self.api_key = api_key
-        self.model = model
+        self.provider_name = provider_name
+        self.api_key = api_key.strip()
+        self.model = model.strip()
+        self.model_name = self.model
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self.require_api_key = require_api_key
 
     async def generate_text(
         self,
         system_prompt: str,
         messages: List[Dict[str, str]],
-        temperature: float = 0.6,
-        max_tokens: int = 300,
+        temperature: float = 0.7,
+        max_tokens: int = 400,
         json_mode: bool = False,
     ) -> str:
-        if not self.api_key:
-            raise LLMUnavailableError("LLM_API_KEY is not configured")
+        if self.require_api_key and not self.api_key:
+            raise LLMNotConfiguredError(
+                f"AI provider '{self.provider_name}' is not configured: missing LLM_API_KEY in backend/.env."
+            )
 
         chat_messages = [{"role": "system", "content": system_prompt}]
         for m in messages:
+            content = (m.get("content") or "").strip()
+            if not content:
+                continue
             role = m.get("role", "user")
             if role not in ("user", "assistant", "system"):
                 role = "user"
-            chat_messages.append({"role": role, "content": m.get("content", "")})
+            chat_messages.append({"role": role, "content": content})
 
         payload: Dict[str, Any] = {
             "model": self.model,
@@ -186,37 +365,63 @@ class OpenAICompatAdapter:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        started = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 resp = await client.post(
                     f"{self.base_url}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json",
-                    },
+                    headers=headers,
                     json=payload,
                 )
-                resp.raise_for_status()
-                data = resp.json()
         except httpx.TimeoutException as exc:
-            raise LLMTimeoutError("OpenAI-compatible request timed out") from exc
+            logger.error(
+                "LLM request timeout | provider=%s model=%s",
+                self.provider_name,
+                self.model,
+            )
+            raise LLMTimeoutError(f"{self.provider_name} request timed out. Please retry.") from exc
         except httpx.HTTPError as exc:
-            raise LLMUnavailableError(f"LLM request failed: {exc}") from exc
+            logger.error(
+                "LLM network error | provider=%s model=%s err=%s",
+                self.provider_name,
+                self.model,
+                exc,
+            )
+            raise LLMUnavailableError(f"Could not reach {self.provider_name}: {exc}") from exc
+
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        logger.info(
+            "LLM API response | provider=%s model=%s json=%s status=%s duration_ms=%d",
+            self.provider_name,
+            self.model,
+            json_mode,
+            resp.status_code,
+            elapsed_ms,
+        )
+
+        if resp.status_code >= 400:
+            detail = _extract_upstream_error_detail(resp)
+            raise _map_http_status_error(self.provider_name, resp.status_code, detail)
 
         try:
+            data = resp.json()
             text = data["choices"][0]["message"]["content"].strip()
             if not text:
-                raise LLMResponseError("LLM returned empty text")
+                raise LLMResponseError(f"{self.provider_name} returned an empty response.")
             return text
-        except (IndexError, KeyError, TypeError, AttributeError) as exc:
-            raise LLMResponseError(f"Unexpected OpenAI response structure: {exc}") from exc
+        except (IndexError, KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise LLMResponseError(f"Unexpected {self.provider_name} response format: {exc}") from exc
 
     async def generate_json(
         self,
         system_prompt: str,
         messages: List[Dict[str, str]],
         temperature: float = 0.1,
-        max_tokens: int = 300,
+        max_tokens: int = 320,
     ) -> Dict[str, Any]:
         raw = await self.generate_text(
             system_prompt=system_prompt,
@@ -227,21 +432,100 @@ class OpenAICompatAdapter:
         )
         return _extract_json_object(raw)
 
+    async def generate_text_stream(
+        self,
+        system_prompt: str,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.7,
+        max_tokens: int = 400,
+    ) -> AsyncIterator[str]:
+        if self.require_api_key and not self.api_key:
+            raise LLMNotConfiguredError(
+                f"AI provider '{self.provider_name}' is not configured: missing LLM_API_KEY in backend/.env."
+            )
+        chat_messages = [{"role": "system", "content": system_prompt}]
+        for m in messages:
+            content = (m.get("content") or "").strip()
+            if not content:
+                continue
+            role = m.get("role", "user")
+            if role not in ("user", "assistant", "system"):
+                role = "user"
+            chat_messages.append({"role": role, "content": content})
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": chat_messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self.base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                ) as resp:
+                    if resp.status_code >= 400:
+                        await resp.aread()
+                        detail = _extract_upstream_error_detail(resp)
+                        raise _map_http_status_error(self.provider_name, resp.status_code, detail)
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw_data = line[5:].strip()
+                        if not raw_data or raw_data == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(raw_data)
+                            delta = chunk["choices"][0]["delta"].get("content", "")
+                            if delta:
+                                yield delta
+                        except (KeyError, IndexError, TypeError, ValueError):
+                            continue
+        except httpx.TimeoutException as exc:
+            raise LLMTimeoutError(f"{self.provider_name} streaming timed out. Please retry.") from exc
+        except httpx.HTTPError as exc:
+            raise LLMUnavailableError(f"Could not reach {self.provider_name}: {exc}") from exc
+
 
 def get_llm_provider(settings: Settings) -> Optional[LLMProvider]:
-    """Return configured LLM provider adapter, or None if API key is missing."""
-    if not settings.llm_api_key:
-        return None
+    """Return configured LLM provider adapter, or None if credentials are missing."""
     provider = settings.llm_provider.strip().lower()
+    if provider == "ollama":
+        base_url = settings.llm_base_url or "http://127.0.0.1:11434/v1"
+        return OpenAICompatAdapter(
+            provider_name="ollama",
+            api_key=settings.llm_api_key or "ollama",
+            model=settings.llm_model,
+            base_url=base_url,
+            timeout_seconds=settings.llm_timeout_seconds,
+            require_api_key=False,
+        )
+
+    if not settings.llm_api_key.strip():
+        return None
+
     if provider == "gemini":
         return GeminiAdapter(
             api_key=settings.llm_api_key,
             model=settings.llm_model,
             timeout_seconds=settings.llm_timeout_seconds,
         )
+
+    default_urls = {
+        "openai": "https://api.openai.com/v1",
+        "groq": "https://api.groq.com/openai/v1",
+        "openrouter": "https://openrouter.ai/api/v1",
+    }
     return OpenAICompatAdapter(
+        provider_name=provider or "openai",
         api_key=settings.llm_api_key,
         model=settings.llm_model,
-        base_url=settings.llm_base_url,
+        base_url=settings.llm_base_url or default_urls.get(provider, "https://api.openai.com/v1"),
         timeout_seconds=settings.llm_timeout_seconds,
     )

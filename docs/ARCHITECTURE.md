@@ -10,7 +10,7 @@
                                                   [Supabase PostgreSQL + Auth + RLS]
 ```
 
-- **Clients (`/web`, `/android`)**: Handle Supabase anonymous/email sign-in, local speech recognition (`en-IN`, `te-IN`), transcript editing, TTS playback, and adaptive UI rendering. Clients hold ONLY `SUPABASE_ANON_KEY` + short-lived user JWT.
+- **Clients (`/web`, `/android`)**: Handle Supabase Email Auth (sign up, email verification, sign in, password recovery, session persistence), local speech recognition (`en-IN`, `te-IN`), transcript editing, TTS playback, and adaptive UI rendering. Clients hold ONLY `SUPABASE_ANON_KEY` / publishable key + short-lived user JWT.
 - **Backend (`/backend`)**: Owns all AI orchestration, safety rules, prompt governance, response validation, and crisis config.
 - **Database (`/supabase`)**: Stores `profiles`, `sessions`, `messages`, `session_states`, and approved `games` protected by Row Level Security.
 

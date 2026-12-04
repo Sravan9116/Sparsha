@@ -9,7 +9,9 @@ from app.api.schemas import (
     MessageItem,
     SessionCreateResponse,
     SessionHistoryResponse,
+    SessionListResponse,
     SessionPreferenceResponse,
+    SessionSummaryItem,
     UpdatePreferenceRequest,
 )
 from app.db.repositories import Repository
@@ -17,16 +19,50 @@ from app.db.repositories import Repository
 router = APIRouter(tags=["session"])
 
 
-def _welcome_message(language: str) -> str:
+def _welcome_message(language: str, full_name: str = "") -> str:
+    first = full_name.strip().split(" ")[0] if full_name.strip() else ""
     if language == "te":
+        greeting = f"{first} గారు, " if first else ""
         return (
-            "నమస్కారం! నేను స్పర్శ, మీ AI శ్రేయోభిలాషి సహాయకుడిని. "
+            f"నమస్కారం {greeting}నేను స్పర్శ, మీ AI శ్రేయోభిలాషి సహాయకుడిని. "
             "ఈ రోజు ఎలా గడిచింది—మనసులో ఉన్నది ఏదైనా పంచుకోవాలనుకుంటున్నారా?"
         )
+    greeting = f" {first}" if first else ""
     return (
-        "Hi there—I'm Sparsha, your AI wellness companion. "
+        f"Hi{greeting}—I'm Sparsha, your AI wellness companion. "
         "I'm here to listen at your pace; how are things feeling for you today?"
     )
+
+
+@router.get("/api/sessions", response_model=SessionListResponse)
+async def list_my_sessions(
+    user: AuthenticatedUser = Depends(verify_supabase_jwt),
+    repo: Repository = Depends(get_repository),
+) -> SessionListResponse:
+    sessions = await repo.list_sessions(
+        user_id=user.user_id,
+        limit=20,
+        access_token=user.access_token,
+    )
+    summaries: list[SessionSummaryItem] = []
+    for s in sessions:
+        state = await repo.get_session_state(
+            session_id=s.id, user_id=user.user_id, access_token=user.access_token
+        )
+        recent = await repo.get_recent_messages(
+            session_id=s.id, user_id=user.user_id, limit=5, access_token=user.access_token
+        )
+        user_msg = next((m.content for m in recent if m.role == "user"), None)
+        preview = (user_msg or (recent[-1].content if recent else "New conversation"))[:90]
+        summaries.append(
+            SessionSummaryItem(
+                session_id=s.id,
+                current_mode=state.current_mode if state else "LISTENING",
+                preview=preview,
+                created_at=s.created_at,
+            )
+        )
+    return SessionListResponse(sessions=summaries)
 
 
 @router.post(
@@ -44,8 +80,10 @@ async def create_session(
         access_token=user.access_token,
         language=payload.language,
         humor_enabled=payload.humor_enabled,
+        full_name=user.full_name,
+        email=user.email,
     )
-    welcome = _welcome_message(profile.preferred_language)
+    welcome = _welcome_message(profile.preferred_language, profile.full_name)
     await repo.add_message(
         session_id=session.id,
         role="assistant",
@@ -143,7 +181,12 @@ async def update_session_preference(
     state = await repo.get_session_state(
         session_id=session_id, user_id=user.user_id, access_token=user.access_token
     )
-    profile = await repo.get_profile(user_id=user.user_id, access_token=user.access_token)
+    profile = await repo.get_profile(
+        user_id=user.user_id,
+        access_token=user.access_token,
+        full_name=user.full_name,
+        email=user.email,
+    )
 
     if state and state.current_mode == "SAFETY" and payload.mode and payload.mode != "SAFETY":
         raise HTTPException(
@@ -165,13 +208,13 @@ async def update_session_preference(
     )
     next_humor_rejected = state.humor_rejected if state else False
 
-    if payload.mode == "PLAYFUL" or payload.humor_enabled is True:
+    if payload.mode in ("PLAYFUL", "ENGAGEMENT") or payload.humor_enabled is True:
         next_humor_rejected = False
-        if payload.mode == "PLAYFUL":
+        if payload.mode in ("PLAYFUL", "ENGAGEMENT"):
             next_pref = "welcomes_humor"
     elif payload.humor_enabled is False:
         next_humor_rejected = True
-        if next_mode == "PLAYFUL":
+        if next_mode in ("PLAYFUL", "ENGAGEMENT"):
             next_mode = "LISTENING"
 
     updated = await repo.update_session_state(

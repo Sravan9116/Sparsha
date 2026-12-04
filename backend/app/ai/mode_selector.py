@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from app.ai.models import (
     InteractionPref,
@@ -34,12 +34,25 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         ),
     ),
     (
+        "stop_speaking",
+        re.compile(
+            r"("
+            r"\bstop\s+speaking\b|"
+            r"\bplease\s+stop\s+speaking\b|"
+            r"\bmute\s+(your\s+)?voice\b|"
+            r"\bstop\s+talking\b|"
+            r"మాట్లాడటం\s*ఆపు|"
+            r"వాయిస్\s*ఆపు"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "quiet",
         re.compile(
             r"("
-            r"\bi\s+don'?t\s+want\s+to\s+talk\b|"
-            r"\bdon'?t\s+want\s+to\s+talk\b|"
-            r"\bstop\s+talking\b|"
+            r"\bi\s+don'?t\s+want\s+to\s+(talk|discuss(\s+it)?)\b|"
+            r"\bdon'?t\s+want\s+to\s+(talk|discuss(\s+it)?)\b|"
             r"\bleave\s+me\s+alone\b|"
             r"\bneed\s+(some\s+)?space\b|"
             r"\bwant\s+(some\s+)?space\b|"
@@ -65,6 +78,7 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
             r"\bjust\s+want\s+to\s+vent\b|"
             r"\bwant\s+to\s+vent\b|"
             r"\blet\s+me\s+vent\b|"
+            r"\b(i\s+)?don'?t\s+want\s+advice\b|"
             r"\bno\s+advice\b|"
             r"\bdon'?t\s+give\s+(me\s+)?advice\b|"
             r"\bjust\s+hear\s+me\b|"
@@ -101,6 +115,25 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         ),
     ),
     (
+        "engagement",
+        re.compile(
+            r"("
+            r"\b(let'?s\s+play|play\s+a\s+game|play\s+something|play\s+a\s+riddle|want\s+to\s+play\s+a?\s*(riddle|game|puzzle|quiz|trivia|word\s*game|memory))\b|"
+            r"\bgive\s+me\s+a\s+(riddle|puzzle|game|quiz|trivia|word\s*game|memory\s*challenge)\b|"
+            r"\b(would\s+you\s+rather|emoji\s+guess|word\s+game|word\s+association|memory\s+challenge|quick\s+quiz|trivia)\b|"
+            r"ఆట\s*ఆడుదాం|"
+            r"గేమ్\s*ఆడుదాం|"
+            r"పొడుపుకథ|"
+            r"పదాల\s*ఆట|"
+            r"జ్ఞాపకశక్తి\s*ఆట|"
+            r"క్విజ్|"
+            r"\baata\s+aadudam\b|"
+            r"\bgame\s+aadudam\b"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    (
         "playful",
         re.compile(
             r"("
@@ -108,17 +141,10 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
             r"\btell\s+me\s+something\s+funny\b|"
             r"\btell\s+(me\s+)?a\s+joke\b|"
             r"\bsay\s+a\s+joke\b|"
-            r"\blet'?s\s+play(\s+something)?\b|"
-            r"\bplay\s+a\s+game\b|"
-            r"\bgive\s+me\s+a\s+(riddle|puzzle|game)\b|"
             r"నవ్వించు|"
             r"జోక్\s*చెప్పు|"
-            r"ఆట\s*ఆడుదాం|"
-            r"గేమ్\s*ఆడుదాం|"
             r"\bnavvinchu\b|"
-            r"\bjoke\s+cheppu\b|"
-            r"\baata\s+aadudam\b|"
-            r"\bgame\s+aadudam\b"
+            r"\bjoke\s+cheppu\b"
             r")",
             re.IGNORECASE,
         ),
@@ -128,8 +154,10 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 COMFORT_CUE_PATTERN = re.compile(
     r"("
     r"\b(terrible|awful|horrible|bad|rough|hard|exhausting|worst)\s+day\b|"
-    r"\bfeeling\s+(sad|down|lonely|overwhelmed|stressed|anxious|tired|hurt|low)\b|"
+    r"\b(not\s+feeling\s+(that\s+)?(much\s+)?(good|well|okay|ok|great))\b|"
+    r"\bfeeling\s+(sad|down|lonely|overwhelmed|stressed|anxious|tired|hurt|low|upset|bad)\b|"
     r"\bi'?m\s+(so\s+)?(sad|stressed|overwhelmed|heartbroken|exhausted|lonely|upset)\b|"
+    r"\bwent\s+badly\b|"
     r"\bhurting\b|"
     r"\bcried\b|"
     r"బాధగా\s*ఉంది|"
@@ -172,6 +200,37 @@ def has_comfort_cues(message: str) -> bool:
     return bool(COMFORT_CUE_PATTERN.search(message or ""))
 
 
+def _user_accepted_game_offer(
+    message: str,
+    recent_messages: Optional[List[MessageRecord]],
+) -> bool:
+    if not recent_messages:
+        return False
+    last_assistant = next(
+        (m for m in reversed(recent_messages) if m.role == "assistant"),
+        None,
+    )
+    if not last_assistant:
+        return False
+    offered = bool(
+        re.search(
+            r"(distraction|play|game|riddle|quiz|ఆట|పొడుపుకథ|సరదాగా)",
+            last_assistant.content or "",
+            re.IGNORECASE,
+        )
+    )
+    if not offered:
+        return False
+    accepted = bool(
+        re.search(
+            r"\b(yes|yeah|yep|sure|ok|okay|let'?s\s+do\s+it|why\s+not|go\s+ahead)\b|(అవును|సరే|ఆడుదాం)",
+            message or "",
+            re.IGNORECASE,
+        )
+    )
+    return accepted
+
+
 def is_context_carryover(message: str) -> bool:
     return bool(CARRYOVER_PATTERN.search(message or ""))
 
@@ -186,12 +245,14 @@ def select_mode(
 ) -> ModeSelectionResult:
     """Deterministic mode selector enforcing strict priority order:
 
-    SAFETY > explicit user command > QUIET (wants_space) > GUIDANCE (wants_advice)
-    > LISTENING (wants_to_vent) > PLAYFUL (welcomes_humor) > COMFORT (needs acknowledgment) > NORMAL
+    SAFETY > explicit user command > QUIET (wants_space) > GUIDANCE (wants_advice / factual_qa)
+    > LISTENING (wants_to_vent) > ENGAGEMENT / PLAYFUL (welcomes_humor) > COMFORT > NORMAL
     """
     prior_humor_rejected = bool(session_state.humor_rejected)
     humor_enabled_in_profile = bool(profile.humor_enabled)
+    games_enabled_in_profile = bool(getattr(profile, "games_enabled", True))
     explicit_cmd = detect_explicit_command(message)
+    is_factual = bool(interpretation.is_factual_question)
 
     # 1. SAFETY has absolute priority and is terminal for normal flow
     if (
@@ -224,6 +285,17 @@ def select_mode(
             explicit_command="stop_humor",
         )
 
+    if explicit_cmd == "stop_speaking":
+        return ModeSelectionResult(
+            mode="QUIET",
+            interaction_preference="wants_space",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+            stop_voice_requested=True,
+            explicit_command="stop_speaking",
+        )
+
     if explicit_cmd == "quiet":
         return ModeSelectionResult(
             mode="QUIET",
@@ -251,8 +323,40 @@ def select_mode(
             humor_rejected=prior_humor_rejected,
             humor_allowed=False,
             advice_allowed=True,
+            is_factual_question=is_factual,
             explicit_command="guidance",
         )
+
+    if explicit_cmd == "engagement":
+        if prior_humor_rejected or not humor_enabled_in_profile or not games_enabled_in_profile:
+            return ModeSelectionResult(
+                mode="LISTENING",
+                interaction_preference="none",
+                humor_rejected=prior_humor_rejected,
+                humor_allowed=False,
+                advice_allowed=False,
+                explicit_command="engagement",
+                humor_blocked_notice=True,
+            )
+        return ModeSelectionResult(
+            mode="ENGAGEMENT",
+            interaction_preference="welcomes_humor",
+            humor_rejected=False,
+            humor_allowed=True,
+            advice_allowed=False,
+            explicit_command="engagement",
+        )
+
+    if _user_accepted_game_offer(message, recent_messages):
+        if not prior_humor_rejected and humor_enabled_in_profile and games_enabled_in_profile:
+            return ModeSelectionResult(
+                mode="ENGAGEMENT",
+                interaction_preference="welcomes_humor",
+                humor_rejected=False,
+                humor_allowed=True,
+                advice_allowed=False,
+                explicit_command="engagement",
+            )
 
     if explicit_cmd == "playful":
         if prior_humor_rejected or not humor_enabled_in_profile:
@@ -285,14 +389,15 @@ def select_mode(
             advice_allowed=False,
         )
 
-    # 4. Inferred GUIDANCE (wants_advice)
-    if pref == "wants_advice":
+    # 4. Inferred GUIDANCE (wants_advice or direct factual/technical query)
+    if pref == "wants_advice" or is_factual:
         return ModeSelectionResult(
             mode="GUIDANCE",
-            interaction_preference="wants_advice",
+            interaction_preference="wants_advice" if pref == "wants_advice" else "none",
             humor_rejected=prior_humor_rejected,
             humor_allowed=False,
             advice_allowed=True,
+            is_factual_question=is_factual,
         )
 
     # 5. Inferred LISTENING (wants_to_vent)
@@ -305,8 +410,26 @@ def select_mode(
             advice_allowed=False,
         )
 
-    # 6. Inferred PLAYFUL (welcomes_humor) — strictly gated by humor_rejected & profile setting
-    if pref == "welcomes_humor":
+    # 6. Inferred ENGAGEMENT / PLAYFUL — ask permission gently instead of auto-launching unsolicited games
+    if interpretation.wants_engagement or interpretation.suggested_mode == "ENGAGEMENT":
+        if not prior_humor_rejected and humor_enabled_in_profile and games_enabled_in_profile:
+            return ModeSelectionResult(
+                mode="NORMAL",
+                interaction_preference="none",
+                humor_rejected=prior_humor_rejected,
+                humor_allowed=False,
+                advice_allowed=False,
+                offer_game_permission=True,
+            )
+        return ModeSelectionResult(
+            mode="LISTENING",
+            interaction_preference="none",
+            humor_rejected=prior_humor_rejected,
+            humor_allowed=False,
+            advice_allowed=False,
+        )
+
+    if pref == "welcomes_humor" or interpretation.suggested_mode == "PLAYFUL":
         if (
             not prior_humor_rejected
             and humor_enabled_in_profile
@@ -356,7 +479,7 @@ def select_mode(
             advice_allowed=False,
         )
 
-    # 8. NORMAL fallback
+    # 8. NORMAL fallback (greetings, recall questions like "What did I tell you earlier?")
     return ModeSelectionResult(
         mode="NORMAL",
         interaction_preference="none",

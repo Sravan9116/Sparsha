@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from app.ai.models import (
     InteractionPref,
@@ -15,8 +15,13 @@ from app.ai.mode_selector import (
     is_context_carryover,
 )
 from app.ai.prompts import INTERPRETER_SYSTEM_PROMPT
+from app.config.logging_config import logger
 from app.db.repositories import MessageRecord, SessionStateRecord
-from app.llm.provider import LLMError, LLMProvider
+from app.llm.provider import (
+    LLMNotConfiguredError,
+    LLMProvider,
+    LLMResponseError,
+)
 
 
 def fallback_interpret(
@@ -24,12 +29,12 @@ def fallback_interpret(
     session_state: SessionStateRecord,
     recent_messages: Optional[List[MessageRecord]] = None,
 ) -> InterpretationResult:
-    """Deterministic fallback interpreter used when LLM is unavailable or returns invalid JSON."""
+    """Deterministic structural fallback ONLY when NLU JSON parsing fails."""
     cmd = detect_explicit_command(message)
-    if cmd == "quiet":
+    if cmd in ("quiet", "stop_speaking"):
         return InterpretationResult(
             intent="need_space",
-            expressed_emotion="guarded",
+            expressed_emotion="uncertain",
             interaction_preference="wants_space",
             suggested_mode="QUIET",
             humor_allowed=False,
@@ -38,7 +43,7 @@ def fallback_interpret(
     if cmd == "listening":
         return InterpretationResult(
             intent="vent",
-            expressed_emotion="frustrated",
+            expressed_emotion="uncertain",
             interaction_preference="wants_to_vent",
             suggested_mode="LISTENING",
             humor_allowed=False,
@@ -53,6 +58,16 @@ def fallback_interpret(
             humor_allowed=False,
             advice_allowed=True,
         )
+    if cmd == "engagement":
+        return InterpretationResult(
+            intent="ask_for_game",
+            expressed_emotion="curious",
+            interaction_preference="welcomes_humor",
+            suggested_mode="ENGAGEMENT",
+            humor_allowed=True,
+            advice_allowed=False,
+            wants_engagement=True,
+        )
     if cmd == "playful":
         return InterpretationResult(
             intent="ask_for_humor",
@@ -65,7 +80,7 @@ def fallback_interpret(
     if cmd == "stop_humor":
         return InterpretationResult(
             intent="reject_humor",
-            expressed_emotion="annoyed",
+            expressed_emotion="uncertain",
             interaction_preference="wants_to_vent",
             suggested_mode="LISTENING",
             humor_allowed=False,
@@ -90,30 +105,18 @@ def fallback_interpret(
         )
         return InterpretationResult(
             intent="follow_up_context",
-            expressed_emotion="stressed",
+            expressed_emotion="uncertain",
             interaction_preference="none",
             suggested_mode=prior_mode,
             humor_allowed=False,
             advice_allowed=False,
         )
 
-    # Check if conversation already has emotional momentum
-    for msg in reversed(recent_messages or []):
-        if msg.mode in ("COMFORT", "LISTENING"):
-            return InterpretationResult(
-                intent="continue_sharing",
-                expressed_emotion="reflective",
-                interaction_preference="none",
-                suggested_mode="LISTENING",
-                humor_allowed=False,
-                advice_allowed=False,
-            )
-
     return InterpretationResult(
-        intent="general_check_in",
-        expressed_emotion="neutral",
+        intent="general_chat",
+        expressed_emotion="uncertain",
         interaction_preference="none",
-        suggested_mode="LISTENING",
+        suggested_mode="NORMAL",
         humor_allowed=False,
         advice_allowed=False,
     )
@@ -125,12 +128,14 @@ async def interpret_turn(
     session_state: SessionStateRecord,
     llm_provider: Optional[LLMProvider],
 ) -> InterpretationResult:
-    """Interpret user intent and interaction preference via strict JSON LLM call."""
+    """Interpret user intent, factual/emotional nature, and preference via real LLM JSON call."""
     if llm_provider is None:
-        return fallback_interpret(message, session_state, recent_messages)
+        raise LLMNotConfiguredError(
+            "No AI provider configured. Set LLM_API_KEY in backend/.env to enable Sparsha conversations."
+        )
 
     history_lines = [
-        f"{m.role} ({m.mode}): {m.content}" for m in recent_messages[-10:]
+        f"{m.role} ({m.mode}): {m.content}" for m in recent_messages[-12:]
     ]
     context_summary = "\n".join(history_lines) if history_lines else "(new session)"
     user_payload = (
@@ -146,9 +151,11 @@ async def interpret_turn(
             system_prompt=INTERPRETER_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": user_payload}],
             temperature=0.1,
-            max_tokens=220,
+            max_tokens=260,
         )
-    except LLMError:
+    except LLMResponseError as exc:
+        # Malformed JSON from NLU alone falls back to structural NLU, while generation still calls the real LLM
+        logger.warning("Interpreter returned invalid JSON; falling back to structural cues: %s", exc)
         return fallback_interpret(message, session_state, recent_messages)
 
     pref_raw = str(raw.get("interaction_preference", "none")).strip()
@@ -156,19 +163,21 @@ async def interpret_turn(
         pref_raw if pref_raw in VALID_PREFERENCES else "none"  # type: ignore[assignment]
     )
 
-    mode_raw = str(raw.get("suggested_mode", "LISTENING")).strip().upper()
+    mode_raw = str(raw.get("suggested_mode", "NORMAL")).strip().upper()
     if mode_raw == "SAFETY":
         mode_raw = "COMFORT"
     suggested: ModeType = (
-        mode_raw if mode_raw in VALID_MODES else "LISTENING"  # type: ignore[assignment]
+        mode_raw if mode_raw in VALID_MODES else "NORMAL"  # type: ignore[assignment]
     )
 
     return InterpretationResult(
         intent=str(raw.get("intent", "general_sharing"))[:80],
-        expressed_emotion=str(raw.get("expressed_emotion", "neutral"))[:40],
+        expressed_emotion=str(raw.get("expressed_emotion", "uncertain"))[:40],
         interaction_preference=pref,
         suggested_mode=suggested,
         humor_allowed=bool(raw.get("humor_allowed", False)),
         advice_allowed=bool(raw.get("advice_allowed", False)),
+        is_factual_question=bool(raw.get("is_factual_question", False)),
+        wants_engagement=bool(raw.get("wants_engagement", False)) or suggested == "ENGAGEMENT",
         requires_safety_review=bool(raw.get("requires_safety_review", False)),
     )

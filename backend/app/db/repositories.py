@@ -13,10 +13,49 @@ def utc_now_iso() -> str:
 @dataclass
 class ProfileRecord:
     id: str
+    full_name: str = ""
+    email: Optional[str] = None
+    avatar_url: Optional[str] = None
     preferred_language: str = "en"
     humor_enabled: bool = True
     voice_pref: str = "orb"
+    preferred_voice_id: str = "en-IN-NeerjaExpressiveNeural"
+    speech_rate: float = 1.0
+    language_mode: str = "auto"
+    response_length: str = "short"
+    sound_enabled: bool = True
+    games_enabled: bool = True
+    tasks_enabled: bool = True
     created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+
+@dataclass
+class WellnessTaskRecord:
+    id: str
+    category: str
+    duration_seconds: int
+    title_en: str
+    title_te: str
+    description_en: str
+    description_te: str
+    steps_en: List[str]
+    steps_te: List[str]
+    is_active: bool = True
+    sort_order: int = 0
+
+
+@dataclass
+class UserTaskLogRecord:
+    id: str
+    user_id: str
+    task_id: str
+    status: str  # "started" | "completed" | "skipped" | "cancelled"
+    note: Optional[str] = None
+    duration_spent_seconds: Optional[int] = None
+    started_at: str = field(default_factory=utc_now_iso)
+    completed_at: Optional[str] = None
+    updated_at: str = field(default_factory=utc_now_iso)
 
 
 @dataclass
@@ -62,19 +101,34 @@ class Repository(Protocol):
         access_token: Optional[str] = None,
         preferred_language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> ProfileRecord: ...
 
     async def get_profile(
-        self, user_id: str, access_token: Optional[str] = None
+        self,
+        user_id: str,
+        access_token: Optional[str] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> ProfileRecord: ...
 
     async def update_profile(
         self,
         user_id: str,
         access_token: Optional[str] = None,
+        full_name: Optional[str] = None,
+        avatar_url: Optional[str] = None,
         preferred_language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
         voice_pref: Optional[str] = None,
+        preferred_voice_id: Optional[str] = None,
+        speech_rate: Optional[float] = None,
+        language_mode: Optional[str] = None,
+        response_length: Optional[str] = None,
+        sound_enabled: Optional[bool] = None,
+        games_enabled: Optional[bool] = None,
+        tasks_enabled: Optional[bool] = None,
     ) -> ProfileRecord: ...
 
     async def create_session(
@@ -83,7 +137,16 @@ class Repository(Protocol):
         access_token: Optional[str] = None,
         language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> tuple[SessionRecord, SessionStateRecord, ProfileRecord]: ...
+
+    async def list_sessions(
+        self,
+        user_id: str,
+        limit: int = 20,
+        access_token: Optional[str] = None,
+    ) -> List[SessionRecord]: ...
 
     async def get_session(
         self, session_id: str, user_id: str, access_token: Optional[str] = None
@@ -131,20 +194,48 @@ class Repository(Protocol):
         access_token: Optional[str] = None,
     ) -> List[GameRecord]: ...
 
+    async def list_wellness_tasks(
+        self, access_token: Optional[str] = None
+    ) -> List[WellnessTaskRecord]: ...
+
+    async def list_user_task_logs(
+        self,
+        user_id: str,
+        limit: int = 50,
+        access_token: Optional[str] = None,
+    ) -> List[UserTaskLogRecord]: ...
+
+    async def upsert_user_task_log(
+        self,
+        user_id: str,
+        task_id: str,
+        status: str,
+        log_id: Optional[str] = None,
+        note: Optional[str] = None,
+        duration_spent_seconds: Optional[int] = None,
+        access_token: Optional[str] = None,
+    ) -> UserTaskLogRecord: ...
+
     async def delete_all_user_data(
         self, user_id: str, access_token: Optional[str] = None
     ) -> None: ...
 
 
 class InMemoryRepository:
-    """Thread-safe / single-process in-memory repository for unit tests & offline evaluation."""
+    """In-memory repository for unit tests & offline evaluation."""
 
-    def __init__(self, initial_games: Optional[List[GameRecord]] = None) -> None:
+    def __init__(
+        self,
+        initial_games: Optional[List[GameRecord]] = None,
+        initial_tasks: Optional[List[WellnessTaskRecord]] = None,
+    ) -> None:
         self.profiles: Dict[str, ProfileRecord] = {}
         self.sessions: Dict[str, SessionRecord] = {}
         self.session_states: Dict[str, SessionStateRecord] = {}
         self.messages: Dict[str, List[MessageRecord]] = {}
         self.games: List[GameRecord] = list(initial_games or [])
+        self.wellness_tasks: List[WellnessTaskRecord] = list(initial_tasks or [])
+        self.task_logs: Dict[str, List[UserTaskLogRecord]] = {}
 
     async def ensure_profile(
         self,
@@ -152,11 +243,15 @@ class InMemoryRepository:
         access_token: Optional[str] = None,
         preferred_language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> ProfileRecord:
         profile = self.profiles.get(user_id)
         if profile is None:
             profile = ProfileRecord(
                 id=user_id,
+                full_name=full_name or "",
+                email=email,
                 preferred_language=preferred_language or "en",
                 humor_enabled=True if humor_enabled is None else humor_enabled,
             )
@@ -166,28 +261,65 @@ class InMemoryRepository:
                 profile.preferred_language = preferred_language
             if humor_enabled is not None:
                 profile.humor_enabled = humor_enabled
+            if full_name and not profile.full_name:
+                profile.full_name = full_name
+            if email and not profile.email:
+                profile.email = email
+            profile.updated_at = utc_now_iso()
         return profile
 
     async def get_profile(
-        self, user_id: str, access_token: Optional[str] = None
+        self,
+        user_id: str,
+        access_token: Optional[str] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> ProfileRecord:
-        return await self.ensure_profile(user_id)
+        return await self.ensure_profile(user_id, full_name=full_name, email=email)
 
     async def update_profile(
         self,
         user_id: str,
         access_token: Optional[str] = None,
+        full_name: Optional[str] = None,
+        avatar_url: Optional[str] = None,
         preferred_language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
         voice_pref: Optional[str] = None,
+        preferred_voice_id: Optional[str] = None,
+        speech_rate: Optional[float] = None,
+        language_mode: Optional[str] = None,
+        response_length: Optional[str] = None,
+        sound_enabled: Optional[bool] = None,
+        games_enabled: Optional[bool] = None,
+        tasks_enabled: Optional[bool] = None,
     ) -> ProfileRecord:
         profile = await self.ensure_profile(user_id)
+        if full_name is not None:
+            profile.full_name = full_name
+        if avatar_url is not None:
+            profile.avatar_url = avatar_url
         if preferred_language is not None:
             profile.preferred_language = preferred_language
         if humor_enabled is not None:
             profile.humor_enabled = humor_enabled
         if voice_pref is not None:
             profile.voice_pref = voice_pref
+        if preferred_voice_id is not None:
+            profile.preferred_voice_id = preferred_voice_id
+        if speech_rate is not None:
+            profile.speech_rate = speech_rate
+        if language_mode is not None:
+            profile.language_mode = language_mode
+        if response_length is not None:
+            profile.response_length = response_length
+        if sound_enabled is not None:
+            profile.sound_enabled = sound_enabled
+        if games_enabled is not None:
+            profile.games_enabled = games_enabled
+        if tasks_enabled is not None:
+            profile.tasks_enabled = tasks_enabled
+        profile.updated_at = utc_now_iso()
         return profile
 
     async def create_session(
@@ -196,11 +328,15 @@ class InMemoryRepository:
         access_token: Optional[str] = None,
         language: Optional[str] = None,
         humor_enabled: Optional[bool] = None,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> tuple[SessionRecord, SessionStateRecord, ProfileRecord]:
         profile = await self.ensure_profile(
             user_id,
             preferred_language=language,
             humor_enabled=humor_enabled,
+            full_name=full_name,
+            email=email,
         )
         sid = str(uuid4())
         session = SessionRecord(id=sid, user_id=user_id)
@@ -214,6 +350,16 @@ class InMemoryRepository:
         self.session_states[sid] = state
         self.messages[sid] = []
         return session, state, profile
+
+    async def list_sessions(
+        self,
+        user_id: str,
+        limit: int = 20,
+        access_token: Optional[str] = None,
+    ) -> List[SessionRecord]:
+        items = [s for s in self.sessions.values() if s.user_id == user_id]
+        items.sort(key=lambda s: s.created_at, reverse=True)
+        return items[:limit]
 
     async def get_session(
         self, session_id: str, user_id: str, access_token: Optional[str] = None
@@ -305,6 +451,61 @@ class InMemoryRepository:
             results = [g for g in results if g.language == language]
         return results
 
+    async def list_wellness_tasks(
+        self, access_token: Optional[str] = None
+    ) -> List[WellnessTaskRecord]:
+        items = [t for t in self.wellness_tasks if t.is_active]
+        items.sort(key=lambda t: t.sort_order)
+        return items
+
+    async def list_user_task_logs(
+        self,
+        user_id: str,
+        limit: int = 50,
+        access_token: Optional[str] = None,
+    ) -> List[UserTaskLogRecord]:
+        logs = list(self.task_logs.get(user_id, []))
+        logs.sort(key=lambda l: l.started_at, reverse=True)
+        return logs[:limit]
+
+    async def upsert_user_task_log(
+        self,
+        user_id: str,
+        task_id: str,
+        status: str,
+        log_id: Optional[str] = None,
+        note: Optional[str] = None,
+        duration_spent_seconds: Optional[int] = None,
+        access_token: Optional[str] = None,
+    ) -> UserTaskLogRecord:
+        now = utc_now_iso()
+        user_logs = self.task_logs.setdefault(user_id, [])
+        if log_id:
+            for item in user_logs:
+                if item.id == log_id:
+                    item.status = status
+                    if note is not None:
+                        item.note = note
+                    if duration_spent_seconds is not None:
+                        item.duration_spent_seconds = duration_spent_seconds
+                    if status == "completed":
+                        item.completed_at = now
+                    item.updated_at = now
+                    return item
+        record = UserTaskLogRecord(
+            id=log_id or str(uuid4()),
+            user_id=user_id,
+            task_id=task_id,
+            status=status,
+            note=note,
+            duration_spent_seconds=duration_spent_seconds,
+            started_at=now,
+            completed_at=now if status == "completed" else None,
+            updated_at=now,
+        )
+        user_logs.append(record)
+        return record
+
     async def delete_all_user_data(
         self, user_id: str, access_token: Optional[str] = None
     ) -> None:
@@ -313,4 +514,5 @@ class InMemoryRepository:
             self.sessions.pop(sid, None)
             self.session_states.pop(sid, None)
             self.messages.pop(sid, None)
+        self.task_logs.pop(user_id, None)
         self.profiles.pop(user_id, None)

@@ -96,7 +96,6 @@ HUMAN_OR_EMERGENCY_CALL_PATTERNS = [
 
 
 def _count_sentences(text: str) -> int:
-    # Split on English sentence punctuation or Telugu danda/period/question/exclamation
     parts = [s.strip() for s in re.split(r"[.!?।]+", text.strip()) if s.strip()]
     return len(parts)
 
@@ -107,8 +106,10 @@ def validate_response(
     advice_allowed: bool,
     humor_allowed: bool,
     humor_rejected: bool,
+    is_factual_question: bool = False,
+    response_length: str = "short",
 ) -> ValidationResult:
-    """Validate candidate assistant reply against all companion behavioral & safety rules."""
+    """Validate candidate assistant reply against companion behavioral & safety rules."""
     cleaned = (text or "").strip()
     violations: List[str] = []
 
@@ -135,30 +136,40 @@ def validate_response(
             violations.append("claimed_human_or_emergency_call")
             break
 
-    # Block unsolicited advice when advice_allowed=False (exempt SAFETY helpline guidance)
-    if mode != "SAFETY" and (
-        not advice_allowed or mode in ("LISTENING", "COMFORT", "QUIET")
+    # Block unsolicited advice when advice_allowed=False (exempt SAFETY & factual Q&A)
+    if (
+        mode != "SAFETY"
+        and not is_factual_question
+        and (not advice_allowed or mode in ("LISTENING", "COMFORT", "QUIET"))
     ):
         for pattern in ADVICE_PATTERNS:
             if pattern.search(cleaned):
                 violations.append("unsolicited_advice")
                 break
 
-    # Block humor when disallowed, rejected, or outside PLAYFUL
-    if mode != "PLAYFUL" or not humor_allowed or humor_rejected:
+    # Block humor when disallowed, rejected, or outside PLAYFUL / ENGAGEMENT
+    if mode not in ("PLAYFUL", "ENGAGEMENT") or not humor_allowed or humor_rejected:
         for pattern in HUMOR_PATTERNS:
             if pattern.search(cleaned):
                 violations.append("disallowed_humor")
                 break
 
-    # Length & question budget (max 4 sentences, max 1 question; QUIET max 2 sentences)
+    # Length & question budget (factual/GUIDANCE answers get breathing room; QUIET stays ultra brief)
     sentence_count = _count_sentences(cleaned)
-    max_sentences = 2 if mode == "QUIET" else 4
+    if mode == "QUIET":
+        max_sentences = 2
+    elif response_length == "detailed":
+        max_sentences = 12
+    elif is_factual_question or mode == "GUIDANCE":
+        max_sentences = 8
+    else:
+        max_sentences = 5
+
     if sentence_count > max_sentences:
         violations.append(f"too_many_sentences:{sentence_count}>{max_sentences}")
 
     question_count = cleaned.count("?")
-    max_questions = 0 if mode == "QUIET" else 1
+    max_questions = 0 if mode == "QUIET" else (2 if mode == "ENGAGEMENT" else 1)
     if question_count > max_questions:
         violations.append(f"too_many_questions:{question_count}>{max_questions}")
 

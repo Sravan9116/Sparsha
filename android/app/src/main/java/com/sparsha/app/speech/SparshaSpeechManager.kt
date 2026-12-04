@@ -2,12 +2,14 @@ package com.sparsha.app.speech
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,6 +26,8 @@ class SparshaSpeechManager @Inject constructor(
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = TextToSpeech(context, this)
     private var ttsReady = false
+    private var mediaPlayer: MediaPlayer? = null
+    private var activeTempAudio: File? = null
 
     val isRecognitionAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(context)
@@ -124,15 +128,58 @@ class SparshaSpeechManager @Inject constructor(
         }
     }
 
-    fun speak(text: String, languageCode: String, muted: Boolean) {
+    fun playAudioBytes(audioBytes: ByteArray, onComplete: () -> Unit = {}) {
+        stopSpeaking()
+        if (audioBytes.isEmpty()) {
+            onComplete()
+            return
+        }
+        try {
+            val tempFile = File.createTempFile("sparsha_tts_", ".mp3", context.cacheDir)
+            tempFile.writeBytes(audioBytes)
+            activeTempAudio = tempFile
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(tempFile.absolutePath)
+                setOnCompletionListener {
+                    stopSpeaking()
+                    onComplete()
+                }
+                setOnErrorListener { _, _, _ ->
+                    stopSpeaking()
+                    onComplete()
+                    true
+                }
+                prepare()
+                start()
+            }
+        } catch (_: Exception) {
+            stopSpeaking()
+            onComplete()
+        }
+    }
+
+    fun speak(text: String, languageCode: String, muted: Boolean, speechRate: Float = 1.0f) {
         if (muted || !ttsReady || text.isBlank()) return
-        val locale = if (languageCode == "te") Locale("te", "IN") else Locale("en", "IN")
+        stopSpeaking()
+        val hasTelugu = text.any { it in '\u0C00'..'\u0C7F' }
+        val locale = if (hasTelugu || languageCode == "te") Locale("te", "IN") else Locale("en", "IN")
         tts?.language = locale
-        tts?.setSpeechRate(0.95f)
+        tts?.setSpeechRate(speechRate.coerceIn(0.70f, 1.40f))
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sparsha_${System.currentTimeMillis()}")
     }
 
     fun stopSpeaking() {
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        activeTempAudio?.delete()
+        activeTempAudio = null
         tts?.stop()
     }
 

@@ -15,11 +15,12 @@ export default {
         latte: '#B7A89A',
       },
       fontFamily: {
-        sans: ['"Plus Jakarta Sans"', '"Noto Sans Telugu"', 'system-ui', 'sans-serif'],
+        sans: ['"Poppins"', '"Inter"', '"Noto Sans Telugu"', 'system-ui', 'sans-serif'],
       },
       boxShadow: {
-        glass: '0 12px 32px rgba(48, 42, 41, 0.08)',
-        orb: '0 16px 48px rgba(217, 165, 165, 0.45), inset 0 2px 16px rgba(255, 255, 255, 0.85)',
+        card: '0 2px 12px rgba(48, 42, 41, 0.05)',
+        glass: '0 6px 24px rgba(48, 42, 41, 0.06)',
+        orb: '0 14px 36px rgba(217, 165, 165, 0.4), inset 0 2px 14px rgba(255, 255, 255, 0.85)',
       },
     },
   },

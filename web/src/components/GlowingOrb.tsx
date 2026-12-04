@@ -1,10 +1,11 @@
 import React from 'react';
-import { Mic, Square } from 'lucide-react';
+import { Loader2, Mic, Square, Volume2 } from 'lucide-react';
 
 interface GlowingOrbProps {
   size?: 'xs' | 'md' | 'lg';
   isListening?: boolean;
   isSpeaking?: boolean;
+  isProcessing?: boolean;
   disabled?: boolean;
   onClick?: () => void;
   ariaLabel?: string;
@@ -14,6 +15,7 @@ export const GlowingOrb: React.FC<GlowingOrbProps> = ({
   size = 'lg',
   isListening = false,
   isSpeaking = false,
+  isProcessing = false,
   disabled = false,
   onClick,
   ariaLabel = 'Voice orb',
@@ -27,7 +29,7 @@ export const GlowingOrb: React.FC<GlowingOrbProps> = ({
     );
   }
 
-  const dim = size === 'lg' ? 'h-44 w-44 sm:h-52 sm:w-52' : 'h-24 w-24';
+  const dim = size === 'lg' ? 'h-32 w-32 sm:h-36 sm:w-36' : 'h-20 w-20';
   const animClass = isListening || isSpeaking ? 'animate-orb-listen' : 'animate-orb-idle';
 
   return (
@@ -37,26 +39,30 @@ export const GlowingOrb: React.FC<GlowingOrbProps> = ({
       disabled={disabled}
       aria-label={ariaLabel}
       aria-pressed={isListening}
-      className={`group relative flex items-center justify-center rounded-full focus:outline-none focus-visible:ring-4 focus-visible:ring-burgundy/40 disabled:cursor-not-allowed disabled:opacity-60 ${dim}`}
+      className={`group relative flex shrink-0 items-center justify-center rounded-full focus:outline-none focus-visible:ring-4 focus-visible:ring-burgundy/40 disabled:cursor-not-allowed disabled:opacity-60 ${dim}`}
     >
-      {/* Ambient soft halo */}
       <span
         aria-hidden="true"
-        className={`absolute inset-0 -z-10 rounded-full blur-2xl transition-opacity duration-300 ${
+        className={`absolute inset-0 -z-10 rounded-full blur-xl transition-opacity duration-300 ${
           isListening
-            ? 'bg-rose/70 opacity-95'
-            : 'bg-rose/45 opacity-75 group-hover:opacity-95'
+            ? 'bg-rose/75 opacity-95'
+            : isSpeaking
+              ? 'bg-sage/65 opacity-90'
+              : 'bg-rose/40 opacity-65 group-hover:opacity-90'
         }`}
       />
-      {/* Glass orb sphere */}
       <span
-        className={`iridescent-orb relative flex h-full w-full items-center justify-center rounded-full border border-white/80 transition-transform duration-200 group-active:scale-95 ${animClass}`}
+        className={`iridescent-orb relative flex h-full w-full items-center justify-center rounded-full border border-white/85 transition-transform duration-200 group-active:scale-95 ${animClass}`}
       >
-        <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/55 text-burgundy shadow-sm backdrop-blur-md">
-          {isListening ? (
-            <Square className="h-6 w-6 fill-burgundy text-burgundy" />
+        <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white/80 text-burgundy shadow-sm">
+          {isProcessing ? (
+            <Loader2 className="h-6 w-6 animate-spin text-burgundy" />
+          ) : isListening ? (
+            <Square className="h-5 w-5 fill-burgundy text-burgundy" />
+          ) : isSpeaking ? (
+            <Volume2 className="h-6 w-6 text-burgundy" />
           ) : (
-            <Mic className="h-7 w-7 text-burgundy" />
+            <Mic className="h-6 w-6 text-burgundy" />
           )}
         </span>
       </span>

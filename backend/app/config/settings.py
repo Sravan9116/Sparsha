@@ -1,5 +1,7 @@
-from functools import lru_cache
-from typing import List
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Optional, Tuple
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -29,10 +31,24 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gemini-2.5-flash"
     llm_base_url: str = ""
-    llm_timeout_seconds: float = 12.0
+    llm_timeout_seconds: float = 15.0
+
+    # Neural Text-to-Speech configuration (edge | openai | elevenlabs)
+    tts_provider: str = "edge"
+    tts_api_key: str = ""
+    tts_model: str = "gpt-4o-mini-tts"
+    tts_base_url: str = ""
+    tts_timeout_seconds: float = 12.0
 
     # Evaluation toggle: Prototype A (True) vs Prototype B (False)
     fixed_style: bool = False
+
+    def model_post_init(self, __context: object) -> None:
+        if self.supabase_url:
+            cleaned = self.supabase_url.strip().rstrip("/")
+            if cleaned.endswith("/rest/v1"):
+                cleaned = cleaned[: -len("/rest/v1")].rstrip("/")
+            self.supabase_url = cleaned
 
     @property
     def cors_origin_list(self) -> List[str]:
@@ -43,18 +59,22 @@ class Settings(BaseSettings):
     def supabase_configured(self) -> bool:
         return bool(self.supabase_url and self.supabase_anon_key)
 
-    def model_post_init(self, __context: object) -> None:
-        if self.supabase_url:
-            cleaned = self.supabase_url.strip().rstrip("/")
-            if cleaned.endswith("/rest/v1"):
-                cleaned = cleaned[: -len("/rest/v1")].rstrip("/")
-            self.supabase_url = cleaned
-
     @property
     def llm_configured(self) -> bool:
-        return bool(self.llm_api_key and self.llm_model)
+        provider = self.llm_provider.strip().lower()
+        if provider == "ollama":
+            return bool(self.llm_model)
+        return bool(self.llm_api_key.strip() and self.llm_model.strip())
 
 
-@lru_cache(maxsize=1)
+_cached_settings: Optional[Tuple[Optional[float], Settings]] = None
+
+
 def get_settings() -> Settings:
-    return Settings()
+    """Load settings and automatically refresh if backend/.env is updated."""
+    global _cached_settings
+    env_path = Path(".env")
+    mtime: Optional[float] = env_path.stat().st_mtime if env_path.exists() else None
+    if _cached_settings is None or _cached_settings[0] != mtime:
+        _cached_settings = (mtime, Settings())
+    return _cached_settings[1]

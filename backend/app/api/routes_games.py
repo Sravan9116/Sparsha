@@ -14,9 +14,18 @@ router = APIRouter(tags=["games"])
 
 @router.get("/api/games/random", response_model=GamePayload)
 async def get_random_game(
-    type: Optional[Literal["would_you_rather", "emoji_guess", "riddle", "joke"]] = Query(
-        default=None
-    ),
+    type: Optional[
+        Literal[
+            "would_you_rather",
+            "emoji_guess",
+            "riddle",
+            "joke",
+            "word_game",
+            "memory_challenge",
+            "trivia",
+            "quick_quiz",
+        ]
+    ] = Query(default=None),
     language: Literal["en", "te"] = Query(default="en"),
     user: AuthenticatedUser = Depends(verify_supabase_jwt),
     repo: Repository = Depends(get_repository),

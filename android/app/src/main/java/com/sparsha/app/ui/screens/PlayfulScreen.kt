@@ -26,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,13 +55,19 @@ fun PlayfulScreen(
 ) {
     val isTe = state.language == "te"
     var selectedType by remember { mutableStateOf<String?>(null) }
+    var score by remember { mutableIntStateOf(0) }
+    var rounds by remember { mutableIntStateOf(0) }
 
     val filters = listOf(
         null to if (isTe) "ఏదైనా" else "Surprise",
+        "riddle" to if (isTe) "పొడుపుకథలు" else "Riddles",
         "would_you_rather" to if (isTe) "ఏది ఎంచుకుంటారు" else "Would You Rather",
+        "word_game" to if (isTe) "పదాల ఆట" else "Word Games",
+        "memory_challenge" to if (isTe) "జ్ఞాపకశక్తి" else "Memory",
+        "trivia" to if (isTe) "ట్రివియా" else "Trivia",
+        "quick_quiz" to if (isTe) "క్విజ్" else "Quick Quiz",
         "emoji_guess" to if (isTe) "ఎమోజీ గెస్" else "Emoji Guess",
-        "riddle" to if (isTe) "పొడుపుకథ" else "Riddle",
-        "joke" to if (isTe) "జోక్" else "Joke",
+        "joke" to if (isTe) "జోక్స్" else "Jokes",
     )
 
     Column(
@@ -87,7 +94,9 @@ fun PlayfulScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -95,12 +104,24 @@ fun PlayfulScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = EspressoCharcoal)
                 }
                 Text(
-                    text = if (isTe) "సరదా బ్రెయిన్ బ్రేక్" else "Light Brain Breathers",
+                    text = if (isTe) "సరదా బ్రెయిన్ బ్రేక్" else "Interactive Mind Breathers",
                     fontWeight = FontWeight.Bold,
                     color = EspressoCharcoal,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                 )
-                Spacer(modifier = Modifier.padding(end = 40.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MochaCream,
+                    modifier = Modifier.padding(end = 6.dp),
+                ) {
+                    Text(
+                        text = "$score / $rounds",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DeepBurgundy,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
             }
         }
 
@@ -129,6 +150,10 @@ fun PlayfulScreen(
             MiniGameCard(
                 game = state.currentGame,
                 language = state.language,
+                onRoundScored = { hit ->
+                    rounds += 1
+                    if (hit) score += 1
+                },
                 onAnother = { onFetchGame(selectedType) },
                 onReturnToChat = onBackToChat,
             )

@@ -21,6 +21,9 @@
 - **Prototype Comparison (`FIXED_STYLE=true`):** Verifies Prototype A bypasses adaptive mode selection while preserving safety screening.
 - **Scenarios (`test_scenarios.py`):** Validates all 30 evaluation JSON files in `backend/scenarios/`.
 
-## 3. Manual & Client Verification
+## 3. Authentication & Security Verification
+- New user registration, duplicate email detection, strong password validation (8+ chars, upper/lower/number/special) + generator, unverified login handling + rate-limited verification resend, email confirmation, forgot/reset password with expired link handling, session persistence, logout, unauthenticated route protection (`401` on API + `/signin` redirect preserving destination), cross-user isolation, anonymous JWT rejection (`401`), and expired JWT rejection (`401`).
+
+## 4. Manual & Client Verification
 - **Web PWA:** 360px mobile & desktop responsive check, Web Speech fallback in unsupported browsers, transcript edit before send, `Get Help Now` tap-to-call card, session/all-data deletion.
 - **Android:** `./gradlew assembleDebug`, `RECORD_AUDIO` permission deny-fallback to text, `ACTION_DIAL` verification (`112`, `14416`), emulator (`10.0.2.2:8000`) connectivity.

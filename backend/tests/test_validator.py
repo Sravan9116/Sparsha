@@ -3,7 +3,8 @@ import pytest
 from app.ai.generator import generate_and_validate_reply
 from app.ai.models import ModeSelectionResult
 from app.ai.validator import validate_response
-from app.db.repositories import InMemoryRepository
+from app.db.repositories import InMemoryRepository, ProfileRecord
+from app.llm.provider import LLMResponseError
 from tests.conftest import FakeLLMProvider
 
 
@@ -73,7 +74,7 @@ def test_validator_blocks_diagnosis_sarcasm_and_human_or_emergency_claims() -> N
 
 def test_validator_enforces_sentence_and_question_limits() -> None:
     too_long = validate_response(
-        text="One. Two. Three. Four. Five.",
+        text="One. Two. Three. Four. Five. Six.",
         mode="LISTENING",
         advice_allowed=False,
         humor_allowed=False,
@@ -92,13 +93,14 @@ def test_validator_enforces_sentence_and_question_limits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_generator_regenerates_once_then_falls_back_on_repeated_violation() -> None:
+async def test_generator_regenerates_once_and_raises_on_repeated_hard_violation() -> None:
     repo = InMemoryRepository()
-    # Both LLM attempts violate LISTENING by giving unsolicited advice
+    profile = ProfileRecord(id="u1", full_name="Aarav")
+    # Both LLM attempts claim clinical diagnosis -> must NOT pretend a static fallback came from LLM
     fake_llm = FakeLLMProvider(
         text_responses=[
-            "You should drink water and make a plan.",
-            "Try to meditate for ten minutes right now.",
+            "I am a therapist and you have depression.",
+            "As your therapist, I diagnose clinical anxiety disorder.",
         ]
     )
     selection = ModeSelectionResult(
@@ -108,14 +110,14 @@ async def test_generator_regenerates_once_then_falls_back_on_repeated_violation(
         humor_allowed=False,
         advice_allowed=False,
     )
-    reply, game = await generate_and_validate_reply(
-        message="I just want to vent",
-        recent_messages=[],
-        selection=selection,
-        language="en",
-        repo=repo,
-        llm_provider=fake_llm,
-    )
-    assert game is None
+    with pytest.raises(LLMResponseError):
+        await generate_and_validate_reply(
+            message="I just want to vent",
+            recent_messages=[],
+            selection=selection,
+            language="en",
+            profile=profile,
+            repo=repo,
+            llm_provider=fake_llm,
+        )
     assert fake_llm.text_calls == 2
-    assert "listening carefully" in reply.lower()

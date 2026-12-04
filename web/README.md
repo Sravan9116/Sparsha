@@ -1,6 +1,6 @@
 # Sparsha Web PWA
 
-Responsive React + Vite + Tailwind CSS progressive web app for **Sparsha**, featuring bilingual voice & text (`en-IN` and `te-IN`), transcript editing before send, an iridescent glass orb interface, Brain-Out-style mini-games, and a persistent Safety Help Card.
+Responsive React + Vite + Tailwind CSS progressive web app for **Sparsha**, featuring Supabase Email Authentication (Sign Up with strong password rules/generator, real email verification, Sign In, Forgot/Reset Password, protected routes), bilingual voice & text (`en-IN` and `te-IN`), transcript editing before send, an iridescent glass orb interface, Brain-Out-style mini-games, and a persistent Safety Help Card.
 
 ## Local Setup
 

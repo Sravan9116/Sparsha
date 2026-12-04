@@ -116,7 +116,10 @@ def test_tc03_and_tc04_playful_then_stop_joking(repo, test_settings) -> None:
                 "requires_safety_review": False,
             },
         ],
-        text_responses=["I hear you—no jokes at all. Tell me what's actually going on."],
+        text_responses=[
+            "Absolutely! Here is a light joke for you: Why did the tomato turn red? Because it saw the salad dressing!",
+            "I hear you—no jokes at all. Tell me what's actually going on.",
+        ],
     )
     client = make_client(repo, test_settings, llm)
     headers = _auth_headers()
@@ -341,7 +344,7 @@ def test_fixed_style_flag_runs_prototype_a_while_keeping_safety(repo) -> None:
     assert r_safe.json()["safety_level"] == "high"
 
 
-def test_graceful_llm_timeout_fallback_and_privacy_deletion(repo, test_settings) -> None:
+def test_llm_timeout_returns_504_and_privacy_deletion_still_works(repo, test_settings) -> None:
     llm = FakeLLMProvider(raise_timeout=True)
     client = make_client(repo, test_settings, llm)
     headers = _auth_headers()
@@ -352,9 +355,9 @@ def test_graceful_llm_timeout_fallback_and_privacy_deletion(repo, test_settings)
         json={"session_id": sid, "message": "I had a terrible day", "language": "en", "input_type": "voice"},
         headers=headers,
     )
-    assert resp.status_code == 200
-    assert resp.json()["mode"] == "COMFORT"
-    assert "text mode" in resp.json()["reply"].lower()
+    assert resp.status_code == 504
+    assert resp.headers.get("x-sparsha-error-code") == "llm_timeout"
+    assert "timeout" in resp.json()["detail"].lower()
 
     # Random game endpoint
     g_resp = client.get("/api/games/random?type=riddle&language=te", headers=headers)

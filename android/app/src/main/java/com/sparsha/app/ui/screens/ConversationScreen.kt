@@ -25,10 +25,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Games
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,8 +74,10 @@ fun ConversationScreen(
     onToggleMic: () -> Unit,
     onToggleMute: () -> Unit,
     onSpeakMessage: (String) -> Unit,
+    onStopSpeaking: () -> Unit,
     onSwitchMode: (String) -> Unit,
     onOpenGames: () -> Unit,
+    onOpenTasks: (String?) -> Unit,
     onOpenSettings: () -> Unit,
     onBackHome: () -> Unit,
 ) {
@@ -133,7 +138,17 @@ fun ConversationScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!isHighSafety && state.humorEnabled) {
+                    if (state.isSpeaking) {
+                        IconButton(onClick = onStopSpeaking) {
+                            Icon(Icons.Rounded.Stop, contentDescription = "Stop voice", tint = DeepBurgundy)
+                        }
+                    }
+                    if (!isHighSafety && state.tasksEnabled) {
+                        IconButton(onClick = { onOpenTasks(null) }) {
+                            Icon(Icons.Rounded.Checklist, contentDescription = "Wellness tasks", tint = DeepBurgundy)
+                        }
+                    }
+                    if (!isHighSafety && state.humorEnabled && state.gamesEnabled) {
                         IconButton(onClick = onOpenGames) {
                             Icon(Icons.Rounded.Games, contentDescription = "Mini games", tint = DeepBurgundy)
                         }
@@ -253,6 +268,29 @@ fun ConversationScreen(
                                 language = state.language,
                                 onAnother = onOpenGames,
                             )
+                        }
+
+                        if (!isUser && msg.suggestedTask != null && !isHighSafety) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MochaCream.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, CosmicLatte),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(msg.suggestedTask.title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = DeepBurgundy)
+                                    Text(msg.suggestedTask.description, fontSize = 11.sp, color = EspressoCharcoal.copy(alpha = 0.8f))
+                                    Button(
+                                        onClick = { onOpenTasks(msg.suggestedTask.id) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = DeepBurgundy, contentColor = WarmIvory),
+                                    ) {
+                                        Text(if (isTe) "ప్రారంభించు" else "Open Activity", fontSize = 11.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

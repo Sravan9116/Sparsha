@@ -14,13 +14,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -33,9 +38,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sparsha.app.ui.components.GlowingOrb
+import com.sparsha.app.ui.components.modeLabel
 import com.sparsha.app.ui.theme.CosmicLatte
 import com.sparsha.app.ui.theme.DeepBurgundy
 import com.sparsha.app.ui.theme.DustyRose
@@ -55,9 +62,16 @@ fun HomeScreen(
     onOrbTap: () -> Unit,
     onTypeInstead: () -> Unit,
     onQuickChip: (String) -> Unit,
+    onResumeSession: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onGoSignIn: () -> Unit,
+    onGoSignUp: () -> Unit,
+    onSignOut: () -> Unit,
 ) {
     val isTe = state.language == "te"
+    val firstName = state.fullName.trim().substringBefore(" ").ifBlank {
+        state.email.substringBefore("@").ifBlank { "" }
+    }
 
     Box(
         modifier = Modifier
@@ -73,12 +87,13 @@ fun HomeScreen(
                 )
             )
             .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 16.dp),
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Top bar
             Row(
@@ -102,7 +117,7 @@ fun HomeScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -110,7 +125,7 @@ fun HomeScreen(
                         border = BorderStroke(1.dp, CosmicLatte),
                     ) {
                         Row(modifier = Modifier.padding(4.dp)) {
-                            listOf("en" to "English", "te" to "తెలుగు").forEach { (code, label) ->
+                            listOf("en" to "EN", "te" to "తె").forEach { (code, label) ->
                                 val active = state.language == code
                                 Surface(
                                     onClick = { onToggleLanguage(code) },
@@ -122,140 +137,194 @@ fun HomeScreen(
                                         color = if (active) WarmIvory else EspressoCharcoal,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     )
                                 }
                             }
                         }
                     }
 
-                    Surface(
-                        shape = CircleShape,
-                        color = FrostedWhite,
-                        border = BorderStroke(1.dp, CosmicLatte),
-                    ) {
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Settings",
-                                tint = EspressoCharcoal,
-                            )
+                    if (state.isAuthenticated) {
+                        Surface(
+                            shape = CircleShape,
+                            color = FrostedWhite,
+                            border = BorderStroke(1.dp, CosmicLatte),
+                        ) {
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = EspressoCharcoal)
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = FrostedWhite,
+                            border = BorderStroke(1.dp, CosmicLatte),
+                        ) {
+                            IconButton(onClick = onSignOut) {
+                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Sign Out", tint = DeepBurgundy)
+                            }
                         }
                     }
                 }
             }
 
-            // Center hero orb
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(vertical = 12.dp),
-            ) {
-                Text(
-                    text = if (isTe) "హాయ్, నేను వినడానికి సిద్ధంగా ఉన్నాను." else "Hey, I'm here to listen.",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = EspressoCharcoal,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = if (isTe) {
-                        "ఈ రోజు మీకు ఎలా అనిపిస్తుందో చెప్పండి—అడగకుండా సలహాలు ఇవ్వను."
-                    } else {
-                        "Share how your day feels—no unsolicited advice, no pressure."
-                    },
-                    fontSize = 14.sp,
-                    color = EspressoCharcoal.copy(alpha = 0.78f),
-                    textAlign = TextAlign.Center,
-                )
-
-                Spacer(modifier = Modifier.height(28.dp))
-
-                GlowingOrb(
-                    isListening = state.isListening,
-                    size = 190.dp,
-                    onClick = onOrbTap,
-                    contentDescriptionText = if (isTe) "మాట్లాడటానికి నొక్కండి" else "Tap orb to speak",
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = if (isTe) "మాట్లాడటానికి గోళాన్ని నొక్కండి" else "Tap the orb to speak",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = DeepBurgundy,
-                )
-
-                if (!recognitionAvailable) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = if (isTe) {
-                            "ఈ ఫోన్‌లో వాయిస్ అందుబాటులో లేదు—టైప్ చేయండి."
-                        } else {
-                            "Voice recognition unavailable—text input is ready."
-                        },
-                        fontSize = 12.sp,
-                        color = EspressoCharcoal.copy(alpha = 0.75f),
-                        textAlign = TextAlign.Center,
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                OutlinedButton(
-                    onClick = onTypeInstead,
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, CosmicLatte),
+            if (!state.isAuthenticated) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Keyboard,
-                        contentDescription = null,
-                        tint = DeepBurgundy,
-                        modifier = Modifier.padding(end = 6.dp),
-                    )
-                    Text(
-                        text = if (isTe) "టైప్ చేయండి" else "Type instead",
-                        color = EspressoCharcoal,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    OutlinedButton(
+                        onClick = onGoSignIn,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, CosmicLatte),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (isTe) "సైన్ ఇన్" else "Sign In", color = EspressoCharcoal, fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = onGoSignUp,
+                        colors = ButtonDefaults.buttonColors(containerColor = DeepBurgundy, contentColor = WarmIvory),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (isTe) "కొత్త ఖాతా" else "Create Account", fontWeight = FontWeight.SemiBold)
+                    }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-                val chips = if (isTe) {
-                    listOf(
-                        "వినండి చాలు" to "నా బాధ చెప్పుకోవాలి, సలహా వద్దు",
-                        "నవ్వించు" to "ఒక సరదా జోక్ చెప్పు",
-                        "సలహా కావాలి" to "నాకు సలహా కావాలి",
-                    )
+            Text(
+                text = if (state.isAuthenticated && firstName.isNotBlank()) {
+                    if (isTe) "నమస్కారం $firstName, నేను వినడానికి సిద్ధంగా ఉన్నాను." else "Hey $firstName, I'm here to listen."
                 } else {
-                    listOf(
-                        "Just listen" to "I just want to vent",
-                        "Make me laugh" to "Tell me something funny",
-                        "I need advice" to "I need advice",
+                    if (isTe) "హాయ్, నేను వినడానికి సిద్ధంగా ఉన్నాను." else "Hey, I'm here to listen."
+                },
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Bold,
+                color = EspressoCharcoal,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = if (isTe) {
+                    "ఈ రోజు మీకు ఎలా అనిపిస్తుందో చెప్పండి—అడగకుండా సలహాలు ఇవ్వను."
+                } else {
+                    "Share how your day feels—no unsolicited advice, no pressure."
+                },
+                fontSize = 14.sp,
+                color = EspressoCharcoal.copy(alpha = 0.78f),
+                textAlign = TextAlign.Center,
+            )
+
+            GlowingOrb(
+                isListening = state.isListening,
+                size = 185.dp,
+                onClick = onOrbTap,
+                contentDescriptionText = if (isTe) "మాట్లాడటానికి నొక్కండి" else "Tap orb to speak",
+            )
+
+            Text(
+                text = if (isTe) "మాట్లాడటానికి గోళాన్ని నొక్కండి" else "Tap the orb to speak",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = DeepBurgundy,
+            )
+
+            if (!recognitionAvailable && state.isAuthenticated) {
+                Text(
+                    text = if (isTe) "వాయిస్ అందుబాటులో లేదు—టైప్ చేయండి." else "Voice recognition unavailable—text input is ready.",
+                    fontSize = 12.sp,
+                    color = EspressoCharcoal.copy(alpha = 0.75f),
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onTypeInstead,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, CosmicLatte),
+            ) {
+                Icon(Icons.Rounded.Keyboard, contentDescription = null, tint = DeepBurgundy, modifier = Modifier.padding(end = 6.dp))
+                Text(if (isTe) "టైప్ చేయండి" else "Type instead", color = EspressoCharcoal, fontWeight = FontWeight.SemiBold)
+            }
+
+            val chips = if (isTe) {
+                listOf(
+                    "వినండి చాలు" to "నా బాధ చెప్పుకోవాలి, సలహా వద్దు",
+                    "నవ్వించు" to "ఒక సరదా జోక్ చెప్పు",
+                    "సలహా కావాలి" to "నాకు సలహా కావాలి",
+                )
+            } else {
+                listOf(
+                    "Just listen" to "I just want to vent",
+                    "Make me laugh" to "Tell me something funny",
+                    "I need advice" to "I need advice",
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                chips.filter { (label, _) ->
+                    state.humorEnabled || (!label.contains("laugh") && !label.contains("నవ్వించు"))
+                }.forEach { (label, prompt) ->
+                    AssistChip(
+                        onClick = { onQuickChip(prompt) },
+                        label = { Text(label, color = EspressoCharcoal, fontWeight = FontWeight.SemiBold) },
+                        shape = RoundedCornerShape(50),
+                        colors = AssistChipDefaults.assistChipColors(containerColor = FrostedWhite),
+                        border = BorderStroke(1.dp, CosmicLatte),
                     )
                 }
+            }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            if (state.isAuthenticated && state.recentSessions.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    chips.filter { (label, _) ->
-                        state.humorEnabled || (!label.contains("laugh") && !label.contains("నవ్వించు"))
-                    }.forEach { (label, prompt) ->
-                        AssistChip(
-                            onClick = { onQuickChip(prompt) },
-                            label = { Text(label, color = EspressoCharcoal, fontWeight = FontWeight.SemiBold) },
-                            shape = RoundedCornerShape(50),
-                            colors = AssistChipDefaults.assistChipColors(containerColor = FrostedWhite),
+                    Text(
+                        text = if (isTe) "ఇటీవలి సంభాషణలు" else "Recent conversations",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = EspressoCharcoal.copy(alpha = 0.75f),
+                    )
+                    state.recentSessions.take(3).forEach { sess ->
+                        Surface(
+                            onClick = { onResumeSession(sess.sessionId) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = FrostedWhite,
                             border = BorderStroke(1.dp, CosmicLatte),
-                        )
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = sess.preview,
+                                    fontSize = 12.sp,
+                                    color = EspressoCharcoal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = modeLabel(sess.currentMode, state.language),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DeepBurgundy,
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             Text(
-                text = if (isTe) "తెలుగు & ఇంగ్లీష్ • మీ ఆలోచనలకు సురక్షిత చోటు" else "English & Telugu • Thoughtful AI Companion",
+                text = "Emergency 112 • Tele-MANAS 14416",
                 fontSize = 11.sp,
                 color = EspressoCharcoal.copy(alpha = 0.6f),
             )

@@ -8,6 +8,8 @@ from app.api import (
     routes_games,
     routes_health,
     routes_session,
+    routes_tasks,
+    routes_tts,
     routes_user,
 )
 from app.config.settings import get_settings
@@ -27,12 +29,22 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "X-Sparsha-Voice-Used",
+            "X-Sparsha-Voice-Requested",
+            "X-Sparsha-TTS-Provider",
+            "X-Sparsha-TTS-Fallback",
+            "X-Sparsha-TTS-Fallback-Reason",
+            "X-Sparsha-Error-Code",
+        ],
     )
 
     app.include_router(routes_health.router)
     app.include_router(routes_session.router)
     app.include_router(routes_chat.router)
     app.include_router(routes_games.router)
+    app.include_router(routes_tasks.router)
+    app.include_router(routes_tts.router)
     app.include_router(routes_user.router)
 
     return app

@@ -40,6 +40,7 @@ fun modeLabel(mode: String, language: String): String = when (mode) {
     "LISTENING" -> if (language == "te") "శ్రద్ధగా వింటోంది" else "Listening"
     "COMFORT" -> if (language == "te") "ఓదార్పు" else "Comfort"
     "PLAYFUL" -> if (language == "te") "సరదా విరామం" else "Playful"
+    "ENGAGEMENT" -> if (language == "te") "సరదా ఆటలు" else "Engagement"
     "GUIDANCE" -> if (language == "te") "సలహా" else "Guidance"
     "QUIET" -> if (language == "te") "నిశ్శబ్దం" else "Quiet"
     "SAFETY" -> if (language == "te") "భద్రతా సహాయం" else "Safety Support"
@@ -134,8 +135,8 @@ fun ModePill(
                         )
                     }
                 } else {
-                    val modes = listOf("LISTENING", "PLAYFUL", "GUIDANCE", "QUIET")
-                        .filter { it != "PLAYFUL" || humorEnabled }
+                    val modes = listOf("LISTENING", "PLAYFUL", "ENGAGEMENT", "GUIDANCE", "QUIET")
+                        .filter { (it != "PLAYFUL" && it != "ENGAGEMENT") || humorEnabled }
                     modes.forEach { candidate ->
                         val active = candidate == currentMode
                         Surface(

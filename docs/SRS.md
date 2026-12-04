@@ -9,7 +9,7 @@
 
 | ID | Requirement | Priority |
 | :--- | :--- | :--- |
-| **FR-01** | **Anonymous & Email Auth:** Users can start immediately via Supabase anonymous guest sign-in or optional email auth without building a detailed profile. | Must |
+| **FR-01** | **Verified Email Authentication:** Public landing page is browsable unauthenticated; all chat, history, mini-games, preferences, and profile features require verified Supabase Auth email/password login with email confirmation, strong password enforcement, and password recovery. | Must |
 | **FR-02** | **Adaptive Mode Engine:** Every turn passes through `SAFETY` screening, strict-JSON LLM interpretation, deterministic mode selection (`SAFETY > explicit command > QUIET > GUIDANCE > LISTENING > PLAYFUL > COMFORT > NORMAL`), mode-specific generation, and validation. | Must |
 | **FR-03** | **Explicit Command Override:** Phrases like `"just listen"`, `"stop joking"`, `"make me laugh"`, `"I need advice"`, `"stop talking"` (and Telugu/Tenglish equivalents) override inferred preferences immediately. | Must |
 | **FR-04** | **Bilingual Voice & Text:** Support `en-IN` and `te-IN` STT/TTS on Web and Android, with **transcript editing before send** and an always-visible text composer. | Must |

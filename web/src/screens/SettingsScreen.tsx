@@ -1,51 +1,138 @@
-import React, { useState } from 'react';
-import { ArrowLeft, Lock, ShieldCheck, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  LogOut,
+  Play,
+  ShieldCheck,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+  User,
+  Volume2,
+} from 'lucide-react';
 import { UI_STRINGS } from '../i18n/strings';
-import type { Language } from '../types/api';
+import type {
+  Language,
+  LanguageMode,
+  ProfileResponse,
+  ResponseLength,
+  VoiceOption,
+} from '../types/api';
 
 interface SettingsScreenProps {
   language: Language;
+  languageMode: LanguageMode;
+  responseLength: ResponseLength;
+  selectedVoiceId: string;
+  speechRate: number;
+  voices: VoiceOption[];
+  previewingVoiceId: string | null;
+  ttsNotice: string | null;
   voiceMuted: boolean;
   humorEnabled: boolean;
+  gamesEnabled: boolean;
+  tasksEnabled: boolean;
   hasActiveSession: boolean;
-  isAnonymous: boolean;
-  onChangeLanguage: (lang: Language) => void;
+  profile: ProfileResponse | null;
+  userEmail: string | null;
+  onUpdateProfile: (
+    patch: Partial<
+      Pick<
+        ProfileResponse,
+        | 'full_name'
+        | 'preferred_voice_id'
+        | 'speech_rate'
+        | 'language_mode'
+        | 'preferred_language'
+        | 'response_length'
+        | 'sound_enabled'
+        | 'humor_enabled'
+        | 'games_enabled'
+        | 'tasks_enabled'
+      >
+    >
+  ) => Promise<void>;
+  onPreviewVoice: (voiceId: string, previewLang: Language, rate: number) => void;
+  onStopPreview: () => void;
   onToggleVoiceMuted: () => void;
-  onToggleHumor: () => void;
   onDeleteSession: () => Promise<void>;
   onDeleteAllData: () => Promise<void>;
-  onEmailSignIn: (email: string, password: string) => Promise<void>;
-  onBack: () => void;
+  onSignOut: () => Promise<void>;
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   language,
+  languageMode,
+  responseLength,
+  selectedVoiceId,
+  speechRate,
+  voices,
+  previewingVoiceId,
+  ttsNotice,
   voiceMuted,
   humorEnabled,
+  gamesEnabled,
+  tasksEnabled,
   hasActiveSession,
-  isAnonymous,
-  onChangeLanguage,
+  profile,
+  userEmail,
+  onUpdateProfile,
+  onPreviewVoice,
+  onStopPreview,
   onToggleVoiceMuted,
-  onToggleHumor,
   onDeleteSession,
   onDeleteAllData,
-  onEmailSignIn,
-  onBack,
+  onSignOut,
 }) => {
   const t = UI_STRINGS[language];
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState(profile?.full_name || '');
+  const [voiceFilter, setVoiceFilter] = useState<'all' | 'female' | 'male'>('all');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setFullName(profile?.full_name || '');
+  }, [profile?.full_name]);
+
+  const activeVoiceObj = voices.find((v) => v.id === selectedVoiceId) || voices[0];
+  const showTeluguWarning =
+    activeVoiceObj &&
+    !activeVoiceObj.supports_telugu &&
+    (languageMode === 'te' || languageMode === 'auto');
+
+  const savePatch = async (
+    patch: Parameters<SettingsScreenProps['onUpdateProfile']>[0],
+    confirmLabel?: string
+  ) => {
+    setErrMsg(null);
+    setBusy(true);
+    try {
+      await onUpdateProfile(patch);
+      if (confirmLabel) setStatusMsg(confirmLabel);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Could not save settings.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fullName.trim()) return;
+    await savePatch({ full_name: fullName.trim() }, 'Profile name updated.');
+  };
 
   const handleDeleteSession = async () => {
     setBusy(true);
     setStatusMsg(null);
+    setErrMsg(null);
     try {
       await onDeleteSession();
-      setStatusMsg('Session deleted.');
+      setStatusMsg('Current conversation session deleted.');
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Could not delete session');
+      setErrMsg(err instanceof Error ? err.message : 'Could not delete session.');
     } finally {
       setBusy(false);
     }
@@ -55,176 +142,422 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     if (!window.confirm(t.confirmDeleteAll)) return;
     setBusy(true);
     setStatusMsg(null);
+    setErrMsg(null);
     try {
       await onDeleteAllData();
-      setStatusMsg('All your sessions and data have been permanently deleted.');
+      setStatusMsg('All sessions and messages permanently deleted.');
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Could not delete all data');
+      setErrMsg(err instanceof Error ? err.message : 'Could not delete all data.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleEmailSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!email.trim() || !password.trim()) return;
-    setBusy(true);
-    setStatusMsg(null);
-    try {
-      await onEmailSignIn(email.trim(), password);
-      setStatusMsg('Signed in successfully.');
-      setPassword('');
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Sign-in failed');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const filteredVoices = voices.filter((v) =>
+    voiceFilter === 'all' ? true : v.gender === voiceFilter
+  );
+
+  const displayEmail = profile?.email || userEmail || 'Verified account';
 
   return (
-    <div className="mx-auto min-h-screen w-full max-w-2xl px-4 py-5">
-      <header className="glass-panel flex items-center justify-between rounded-3xl px-4 py-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-2 text-sm font-semibold text-espresso hover:text-burgundy"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back
-        </button>
-        <h1 className="text-base font-bold text-espresso">{t.settingsTitle}</h1>
-        <span className="w-10" />
-      </header>
+    <div className="space-y-5">
+      {statusMsg && (
+        <div className="rounded-xl border border-sage bg-sage/25 px-4 py-2.5 text-sm font-medium text-espresso">
+          {statusMsg}
+        </div>
+      )}
+      {errMsg && (
+        <div className="rounded-xl border border-rose bg-white px-4 py-2.5 text-xs font-semibold text-burgundy">
+          {errMsg}
+        </div>
+      )}
+      {ttsNotice && (
+        <div className="rounded-xl border border-latte bg-mocha/60 px-4 py-2 text-xs font-medium text-espresso">
+          {ttsNotice}
+        </div>
+      )}
 
-      <div className="mt-4 space-y-4 pb-10">
-        {statusMsg && (
-          <div className="rounded-2xl border border-sage bg-sage/25 px-4 py-2.5 text-sm font-medium text-espresso">
-            {statusMsg}
-          </div>
-        )}
+      {/* Full-Width 2-Column Dashboard Settings Grid */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        {/* Left Column: Voice & Speech Studio */}
+        <div className="xl:col-span-7">
+          <section className="surface-card space-y-5 rounded-2xl p-5 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-latte/35 pb-4">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-mocha/75 text-burgundy">
+                  <Volume2 className="h-5 w-5" />
+                </span>
+                <div>
+                  <h2 className="text-base font-bold text-espresso">Voice & Speech</h2>
+                  <p className="text-xs text-taupe">
+                    Choose Female, Male, or Native Telugu neural voices and preview before saving.
+                  </p>
+                </div>
+              </div>
 
-        {/* Preferences */}
-        <section className="glass-panel space-y-4 rounded-3xl p-5">
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-sm font-semibold text-espresso">
-              {t.languageLabel}
-            </span>
-            <div className="inline-flex rounded-full border border-latte bg-ivory p-1">
-              {(['en', 'te'] as Language[]).map((lang) => (
-                <button
-                  key={lang}
-                  type="button"
-                  onClick={() => onChangeLanguage(lang)}
-                  className={`rounded-full px-3.5 py-1 text-xs font-semibold ${
-                    language === lang
-                      ? 'bg-burgundy text-ivory'
-                      : 'text-espresso/75'
-                  }`}
-                >
-                  {lang === 'en' ? 'English' : 'తెలుగు'}
-                </button>
-              ))}
+              <div className="inline-flex rounded-xl border border-latte/55 bg-ivory p-0.5">
+                {(['all', 'female', 'male'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setVoiceFilter(tab)}
+                    className={`rounded-lg px-3 py-1 text-xs font-semibold capitalize ${
+                      voiceFilter === tab ? 'bg-burgundy text-ivory' : 'text-espresso/75'
+                    }`}
+                  >
+                    {tab === 'all' ? 'All Voices' : `${tab}`}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-4">
-            <span className="text-sm font-semibold text-espresso">
-              {t.voiceOutputLabel}
-            </span>
-            <input
-              type="checkbox"
-              checked={!voiceMuted}
-              onChange={onToggleVoiceMuted}
-              className="h-5 w-5 accent-burgundy"
-            />
-          </label>
+            {showTeluguWarning && (
+              <div className="flex flex-col gap-2 rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs text-espresso sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <span>{activeVoiceObj.limitation_note}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void savePatch(
+                      { preferred_voice_id: activeVoiceObj.paired_telugu_voice_id },
+                      `Switched voice to ${
+                        activeVoiceObj.paired_telugu_voice_id.includes('Mohan')
+                          ? 'Mohan (Native Telugu)'
+                          : 'Shruti (Native Telugu)'
+                      }.`
+                    )
+                  }
+                  className="shrink-0 rounded-lg bg-burgundy px-3 py-1.5 text-[11px] font-semibold text-ivory hover:bg-taupe"
+                >
+                  Use {activeVoiceObj.gender === 'male' ? 'Mohan (Telugu)' : 'Shruti (Telugu)'}
+                </button>
+              </div>
+            )}
 
-          <label className="flex cursor-pointer items-center justify-between gap-4">
-            <span className="text-sm font-semibold text-espresso">
-              {t.humorLabel}
-            </span>
-            <input
-              type="checkbox"
-              checked={humorEnabled}
-              onChange={onToggleHumor}
-              className="h-5 w-5 accent-burgundy"
-            />
-          </label>
-        </section>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {filteredVoices.map((voice) => {
+                const selected = voice.id === selectedVoiceId;
+                const isPreviewing = previewingVoiceId === voice.id;
+                return (
+                  <div
+                    key={voice.id}
+                    className={`flex flex-col justify-between rounded-2xl border p-4 transition ${
+                      selected
+                        ? 'border-burgundy bg-mocha/50 shadow-sm'
+                        : 'border-latte/45 bg-ivory/75'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-espresso">{voice.name}</h3>
+                          <p className="text-[11px] font-semibold text-burgundy">
+                            {voice.voice_type} • {voice.language}
+                          </p>
+                        </div>
+                        {voice.supports_telugu ? (
+                          <span className="rounded-full bg-sage/45 px-2 py-0.5 text-[10px] font-bold text-espresso">
+                            TE + EN
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-latte/35 px-2 py-0.5 text-[10px] font-semibold text-espresso/75">
+                            EN only
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-taupe">
+                        {voice.description}
+                      </p>
+                    </div>
 
-        {/* Privacy Info */}
-        <section className="glass-cream space-y-3 rounded-3xl p-5">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-burgundy" />
-            <h2 className="text-sm font-bold text-espresso">{t.privacyTitle}</h2>
-          </div>
-          <ul className="space-y-1.5 text-xs leading-relaxed text-espresso/85">
-            {t.privacyPoints.map((pt) => (
-              <li key={pt} className="flex items-start gap-2">
-                <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-burgundy" />
-                <span>{pt}</span>
-              </li>
-            ))}
-          </ul>
+                    <div className="mt-3 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isPreviewing
+                            ? onStopPreview()
+                            : onPreviewVoice(voice.id, voice.language_code, speechRate)
+                        }
+                        className="inline-flex items-center gap-1 rounded-xl border border-latte bg-white px-3 py-1.5 text-xs font-semibold text-espresso hover:bg-ivory"
+                      >
+                        {isPreviewing ? (
+                          <>
+                            <Square className="h-3 w-3 fill-burgundy text-burgundy" />
+                            Stop
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3 w-3 text-burgundy" />
+                            Preview
+                          </>
+                        )}
+                      </button>
 
-          <div className="grid gap-2.5 pt-2 sm:grid-cols-2">
-            <button
-              type="button"
-              disabled={!hasActiveSession || busy}
-              onClick={handleDeleteSession}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-latte bg-white/85 px-4 py-2 text-xs font-semibold text-espresso hover:bg-white disabled:opacity-45"
-            >
-              <Trash2 className="h-4 w-4 text-burgundy" />
-              {t.deleteSessionBtn}
-            </button>
+                      <button
+                        type="button"
+                        disabled={busy || selected}
+                        onClick={() =>
+                          void savePatch(
+                            { preferred_voice_id: voice.id },
+                            `Voice updated to ${voice.name}.`
+                          )
+                        }
+                        className={`inline-flex flex-1 items-center justify-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                          selected
+                            ? 'bg-burgundy text-ivory'
+                            : 'border border-burgundy/40 bg-white text-burgundy hover:bg-burgundy hover:text-ivory'
+                        }`}
+                      >
+                        {selected && <CheckCircle2 className="h-3.5 w-3.5" />}
+                        {selected ? 'Selected' : 'Select Voice'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
 
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleDeleteAll}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-burgundy px-4 py-2 text-xs font-semibold text-ivory hover:bg-taupe disabled:opacity-45"
-            >
-              <Trash2 className="h-4 w-4" />
-              {t.deleteAllBtn}
-            </button>
-          </div>
-        </section>
+            <div className="rounded-xl border border-latte/40 bg-ivory p-4">
+              <div className="flex items-center justify-between text-xs font-semibold text-espresso">
+                <span>Speech Speed</span>
+                <span className="font-bold text-burgundy">{speechRate.toFixed(2)}x</span>
+              </div>
+              <input
+                type="range"
+                min={0.75}
+                max={1.3}
+                step={0.05}
+                value={speechRate}
+                onChange={(e) =>
+                  void savePatch({ speech_rate: Number(e.target.value) })
+                }
+                className="mt-2 w-full accent-burgundy"
+              />
+              <div className="mt-1 flex justify-between text-[10px] text-taupe">
+                <span>Calm Slow (0.75x)</span>
+                <span>Natural (1.0x)</span>
+                <span>Brisk (1.30x)</span>
+              </div>
+            </div>
+          </section>
+        </div>
 
-        {/* Guest & Optional Email */}
-        <section className="glass-panel space-y-3 rounded-3xl p-5">
-          <div className="flex items-center gap-2">
-            <Lock className="h-4 w-4 text-burgundy" />
-            <h2 className="text-sm font-bold text-espresso">{t.accountTitle}</h2>
-          </div>
-          {isAnonymous && (
-            <p className="rounded-2xl bg-sage/25 px-3.5 py-2 text-xs font-medium text-espresso">
-              {t.guestBadge}
-            </p>
-          )}
-          <form onSubmit={handleEmailSubmit} className="grid gap-2.5 sm:grid-cols-3">
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder={t.emailPlaceholder}
-              className="rounded-xl border border-latte bg-white/80 px-3 py-2 text-xs text-espresso focus:outline-none focus:ring-2 focus:ring-burgundy"
-            />
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={t.passwordPlaceholder}
-              className="rounded-xl border border-latte bg-white/80 px-3 py-2 text-xs text-espresso focus:outline-none focus:ring-2 focus:ring-burgundy"
-            />
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded-xl bg-burgundy px-4 py-2 text-xs font-semibold text-ivory hover:bg-taupe disabled:opacity-50"
-            >
-              {t.signInEmail}
-            </button>
-          </form>
-        </section>
+        {/* Right Column: Account Profile, Preferences & Privacy */}
+        <div className="space-y-6 xl:col-span-5">
+          {/* Profile Card */}
+          <section className="surface-card space-y-4 rounded-2xl p-5 sm:p-6">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose/45 font-bold text-burgundy">
+                  {(fullName.trim()[0] || displayEmail[0] || 'S').toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-espresso">{t.profileSectionTitle}</h2>
+                  <p className="truncate text-xs text-taupe">{displayEmail}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void onSignOut()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-latte bg-ivory px-3 py-1.5 text-xs font-semibold text-burgundy hover:bg-rose/20"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {t.signOutBtn}
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveProfile(e)} className="grid gap-2.5 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="profile-fullname"
+                  className="mb-1 block text-xs font-semibold text-espresso"
+                >
+                  {t.fullNameLabel}
+                </label>
+                <div className="relative">
+                  <User className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-taupe" />
+                  <input
+                    id="profile-fullname"
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="w-full rounded-xl border border-latte/65 bg-ivory py-2 pl-9 pr-3 text-sm text-espresso focus:border-burgundy focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  disabled={busy || !fullName.trim()}
+                  className="w-full rounded-xl bg-burgundy px-4 py-2.5 text-xs font-semibold text-ivory hover:bg-taupe disabled:opacity-50"
+                >
+                  {t.saveProfileBtn}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* Language, Response Length & Feature Controls */}
+          <section className="surface-card space-y-4 rounded-2xl p-5 sm:p-6">
+            <div className="flex items-center gap-2 border-b border-latte/35 pb-3">
+              <SlidersHorizontal className="h-4 w-4 text-burgundy" />
+              <h2 className="text-sm font-bold text-espresso">
+                Language & Companion Behaviour
+              </h2>
+            </div>
+
+            <div className="space-y-2">
+              <span className="block text-xs font-semibold text-espresso">
+                {t.languageLabel}
+              </span>
+              <div className="inline-flex rounded-xl border border-latte/60 bg-ivory p-1">
+                {(['auto', 'en', 'te'] as LanguageMode[]).map((modeOpt) => (
+                  <button
+                    key={modeOpt}
+                    type="button"
+                    onClick={() =>
+                      void savePatch(
+                        {
+                          language_mode: modeOpt,
+                          ...(modeOpt === 'en' || modeOpt === 'te'
+                            ? { preferred_language: modeOpt }
+                            : {}),
+                        },
+                        `Language mode set to ${modeOpt.toUpperCase()}.`
+                      )
+                    }
+                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold ${
+                      languageMode === modeOpt ? 'bg-burgundy text-ivory' : 'text-espresso/75'
+                    }`}
+                  >
+                    {modeOpt === 'auto' ? 'Auto' : modeOpt === 'en' ? 'English' : 'తెలుగు'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-latte/30 pt-3">
+              <span className="block text-xs font-semibold text-espresso">
+                Response Length
+              </span>
+              <div className="inline-flex rounded-xl border border-latte/60 bg-ivory p-1">
+                {(['short', 'balanced', 'detailed'] as ResponseLength[]).map((lenOpt) => (
+                  <button
+                    key={lenOpt}
+                    type="button"
+                    onClick={() =>
+                      void savePatch(
+                        { response_length: lenOpt },
+                        `Reply length set to ${lenOpt}.`
+                      )
+                    }
+                    className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold capitalize ${
+                      responseLength === lenOpt ? 'bg-burgundy text-ivory' : 'text-espresso/75'
+                    }`}
+                  >
+                    {lenOpt}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-taupe">
+                Short replies (~4–6 words) expand automatically when explanations or guidance are requested.
+              </p>
+            </div>
+
+            <div className="space-y-3 border-t border-latte/30 pt-3">
+              <label className="flex cursor-pointer items-center justify-between gap-4">
+                <span className="text-xs font-semibold text-espresso">
+                  {t.voiceOutputLabel}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={!voiceMuted}
+                  onChange={() => {
+                    onToggleVoiceMuted();
+                    void savePatch({ sound_enabled: voiceMuted });
+                  }}
+                  className="h-4 w-4 accent-burgundy"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-4">
+                <span className="text-xs font-semibold text-espresso">
+                  {t.humorLabel}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={humorEnabled}
+                  onChange={() => void savePatch({ humor_enabled: !humorEnabled })}
+                  className="h-4 w-4 accent-burgundy"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-4">
+                <span className="text-xs font-semibold text-espresso">
+                  Enable Interactive Mini-Games
+                </span>
+                <input
+                  type="checkbox"
+                  checked={gamesEnabled}
+                  onChange={() => void savePatch({ games_enabled: !gamesEnabled })}
+                  className="h-4 w-4 accent-burgundy"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-4">
+                <span className="text-xs font-semibold text-espresso">
+                  Enable Wellness Activity Suggestions
+                </span>
+                <input
+                  type="checkbox"
+                  checked={tasksEnabled}
+                  onChange={() => void savePatch({ tasks_enabled: !tasksEnabled })}
+                  className="h-4 w-4 accent-burgundy"
+                />
+              </label>
+            </div>
+          </section>
+
+          {/* Privacy & Deletion */}
+          <section className="surface-cream space-y-3 rounded-2xl p-5 sm:p-6">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-burgundy" />
+              <h2 className="text-sm font-bold text-espresso">{t.privacyTitle}</h2>
+            </div>
+            <ul className="space-y-1.5 text-xs leading-relaxed text-espresso/85">
+              {t.privacyPoints.map((pt) => (
+                <li key={pt} className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-burgundy" />
+                  <span>{pt}</span>
+                </li>
+              ))}
+            </ul>
+
+            <div className="grid gap-2.5 pt-2 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={!hasActiveSession || busy}
+                onClick={() => void handleDeleteSession()}
+                className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl border border-latte bg-white px-3.5 py-2 text-xs font-semibold text-espresso hover:bg-ivory disabled:opacity-45"
+              >
+                <Trash2 className="h-3.5 w-3.5 text-burgundy" />
+                {t.deleteSessionBtn}
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDeleteAll()}
+                className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl bg-burgundy px-3.5 py-2 text-xs font-semibold text-ivory hover:bg-taupe disabled:opacity-45"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t.deleteAllBtn}
+              </button>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   );

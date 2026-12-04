@@ -5,7 +5,16 @@ from typing import Dict, List, Optional
 
 from app.db.repositories import GameRecord, Repository
 
-SUPPORTED_GAME_TYPES = ("would_you_rather", "emoji_guess", "riddle", "joke")
+SUPPORTED_GAME_TYPES = (
+    "would_you_rather",
+    "emoji_guess",
+    "riddle",
+    "joke",
+    "word_game",
+    "memory_challenge",
+    "trivia",
+    "quick_quiz",
+)
 
 # Local curated fallback catalog mirroring supabase/migrations/003_seed_games.sql
 # Ensures PLAYFUL mode works cleanly in tests or when DB has not been seeded yet.
@@ -241,6 +250,180 @@ FALLBACK_GAMES: List[GameRecord] = [
         content={
             "setup": "గడియారం ఆకలి వేసినప్పుడు ఏం చేస్తుంది?",
             "punchline": "మళ్ళీ సెకండ్స్ (Seconds) తీసుకుంటుందట!",
+        },
+    ),
+    # Word Games - EN & TE
+    GameRecord(
+        id="word-en-1",
+        game_type="word_game",
+        language="en",
+        content={
+            "title": "Word Association",
+            "prompt": "Pick or type a calm word connected to OCEAN",
+            "seed_word": "OCEAN",
+            "hint": "Think blue skies, gentle waves, or quiet beaches",
+            "options": ["Waves", "Breeze", "Horizon", "Keyboard"],
+            "answer": "Waves",
+            "accepted_words": ["waves", "breeze", "horizon", "water", "sea", "tide", "calm", "sand"],
+            "explanation": "Ocean effortlessly evokes rhythm, breeze, and open space.",
+        },
+    ),
+    GameRecord(
+        id="word-en-2",
+        game_type="word_game",
+        language="en",
+        content={
+            "title": "Unscramble the Word",
+            "prompt": "Unscramble these letters into a cozy warm drink: H C A I",
+            "seed_word": "CHAI",
+            "hint": "Best paired with rain or pakoras",
+            "options": ["Chai", "Chip", "Chair"],
+            "answer": "Chai",
+            "accepted_words": ["chai"],
+            "explanation": "C-H-A-I — cozy comfort in a cup!",
+        },
+    ),
+    GameRecord(
+        id="word-te-1",
+        game_type="word_game",
+        language="te",
+        content={
+            "title": "పదబంధం (Word Link)",
+            "prompt": "వర్షం అన్న పదానికి సరిపోయే అందమైన పదాన్ని ఎంచుకోండి",
+            "seed_word": "వర్షం",
+            "hint": "ఆకాశం, చల్లని గాలి లేదా ఇంద్రధనుస్సు గురించి ఆలోచించండి",
+            "options": ["చినుకు", "మట్టి వాసన", "ఇంద్రధనుస్సు", "కంప్యూటర్"],
+            "answer": "చినుకు",
+            "accepted_words": ["చినుకు", "మట్టి వాసన", "ఇంద్రధనుస్సు", "మేఘం"],
+            "explanation": "వర్షపు చినుకులు మరియు మట్టి వాసన మనసుకు హాయినిస్తాయి.",
+        },
+    ),
+    # Memory Challenge - EN & TE
+    GameRecord(
+        id="memory-en-1",
+        game_type="memory_challenge",
+        language="en",
+        content={
+            "title": "3-Item Calm Recall",
+            "prompt": "Picture these 3 items for a few seconds, then tap Ready!",
+            "items": ["Warm Lantern", "Mango Leaf", "Paper Boat"],
+            "reveal_seconds": 5,
+            "question": "Which item was NOT in the list?",
+            "options": ["Silver Spoon", "Warm Lantern", "Paper Boat"],
+            "answer": "Silver Spoon",
+            "explanation": "The 3 items were Warm Lantern, Mango Leaf, and Paper Boat.",
+        },
+    ),
+    GameRecord(
+        id="memory-en-2",
+        game_type="memory_challenge",
+        language="en",
+        content={
+            "title": "Cozy Sequence Recall",
+            "prompt": "Remember these 4 comforting sights before tapping Ready!",
+            "items": ["Teacup", "Notebook", "Raindrop", "Starlight"],
+            "reveal_seconds": 6,
+            "question": "Which item was second in the sequence?",
+            "options": ["Notebook", "Raindrop", "Starlight"],
+            "answer": "Notebook",
+            "explanation": "Teacup -> Notebook -> Raindrop -> Starlight!",
+        },
+    ),
+    GameRecord(
+        id="memory-te-1",
+        game_type="memory_challenge",
+        language="te",
+        content={
+            "title": "జ్ఞాపకశక్తి ఆట",
+            "prompt": "ఈ 3 వస్తువులను కొన్ని సెకన్లు గుర్తుంచుకుని Ready నొక్కండి!",
+            "items": ["మల్లెపూవు", "కాగితపు పడవ", "వేడి కాఫీ"],
+            "reveal_seconds": 5,
+            "question": "వీటిలో పై జాబితాలో లేనిది ఏది?",
+            "options": ["సైకిల్", "మల్లెపూవు", "కాగితపు పడవ"],
+            "answer": "సైకిల్",
+            "explanation": "జాబితాలో మల్లెపూవు, కాగితపు పడవ, వేడి కాఫీ ఉన్నాయి.",
+        },
+    ),
+    # Trivia - EN & TE
+    GameRecord(
+        id="trivia-en-1",
+        game_type="trivia",
+        language="en",
+        content={
+            "question": "Which spice gives masala chai its signature warm, sweet aroma?",
+            "hint": "Often green pods crushed fresh",
+            "options": ["Cardamom", "Turmeric", "Mustard seed"],
+            "answer": "Cardamom",
+            "explanation": "Green cardamom pods add that unmistakable comforting chai fragrance.",
+        },
+    ),
+    GameRecord(
+        id="trivia-en-2",
+        game_type="trivia",
+        language="en",
+        content={
+            "question": "About how long does light from the Sun take to reach Earth?",
+            "hint": "Less than ten minutes",
+            "options": ["About 8 minutes", "About 2 hours", "About 5 seconds"],
+            "answer": "About 8 minutes",
+            "explanation": "Sunlight travels 150 million km in roughly 8 minutes and 20 seconds.",
+        },
+    ),
+    GameRecord(
+        id="trivia-te-1",
+        game_type="trivia",
+        language="te",
+        content={
+            "question": "మన సౌరమండలంలో అతిపెద్ద గ్రహం ఏది?",
+            "hint": "బృహస్పతి అని కూడా పిలుస్తారు",
+            "options": ["గురు గ్రహం (Jupiter)", "శుక్ర గ్రహం (Venus)", "బుధ గ్రహం (Mercury)"],
+            "answer": "గురు గ్రహం (Jupiter)",
+            "explanation": "గురు గ్రహం మన సౌరమండలంలో అన్నింటికంటే పెద్దది!",
+        },
+    ),
+    # Quick Quiz - EN & TE
+    GameRecord(
+        id="quiz-en-1",
+        game_type="quick_quiz",
+        language="en",
+        content={
+            "title": "2-Question Cozy Check-In Quiz",
+            "questions": [
+                {
+                    "q": "What is one simple way people reset their eyes after staring at screens?",
+                    "options": [
+                        "Look 20 feet away for 20 seconds",
+                        "Turn brightness to 100%",
+                        "Skip blinking",
+                    ],
+                    "answer": "Look 20 feet away for 20 seconds",
+                },
+                {
+                    "q": "Which animal famously sleeps peacefully up to 20 hours a day?",
+                    "options": ["Koala", "Cheetah", "Dolphin"],
+                    "answer": "Koala",
+                },
+            ],
+        },
+    ),
+    GameRecord(
+        id="quiz-te-1",
+        game_type="quick_quiz",
+        language="te",
+        content={
+            "title": "చిన్న సరదా క్విజ్",
+            "questions": [
+                {
+                    "q": "ఇంద్రధనుస్సులో మొత్తం ఎన్ని రంగులు ఉంటాయి?",
+                    "options": ["7 రంగులు", "5 రంగులు", "9 రంగులు"],
+                    "answer": "7 రంగులు",
+                },
+                {
+                    "q": "భూమికి అతి దగ్గరగా ఉన్న నక్షత్రం ఏది?",
+                    "options": ["సూర్యుడు", "చంద్రుడు", "ధ్రువ నక్షత్రం"],
+                    "answer": "సూర్యుడు",
+                },
+            ],
         },
     ),
 ]

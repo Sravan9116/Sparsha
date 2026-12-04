@@ -7,6 +7,7 @@ ModeType = Literal[
     "LISTENING",
     "COMFORT",
     "PLAYFUL",
+    "ENGAGEMENT",
     "GUIDANCE",
     "QUIET",
     "SAFETY",
@@ -25,6 +26,7 @@ VALID_MODES = {
     "LISTENING",
     "COMFORT",
     "PLAYFUL",
+    "ENGAGEMENT",
     "GUIDANCE",
     "QUIET",
     "SAFETY",
@@ -45,11 +47,13 @@ class InterpretationResult:
     """Ephemeral turn interpretation (expressed_emotion is NEVER persisted)."""
 
     intent: str = "general_sharing"
-    expressed_emotion: str = "neutral"
+    expressed_emotion: str = "uncertain"
     interaction_preference: InteractionPref = "none"
     suggested_mode: ModeType = "LISTENING"
     humor_allowed: bool = True
     advice_allowed: bool = False
+    is_factual_question: bool = False
+    wants_engagement: bool = False
     requires_safety_review: bool = False
 
 
@@ -60,8 +64,11 @@ class ModeSelectionResult:
     humor_rejected: bool
     humor_allowed: bool
     advice_allowed: bool
+    is_factual_question: bool = False
+    stop_voice_requested: bool = False
     explicit_command: Optional[str] = None
     humor_blocked_notice: bool = False
+    offer_game_permission: bool = False
 
 
 @dataclass
@@ -80,3 +87,7 @@ class EngineTurnOutput:
     crisis_resources: List[Dict[str, str]]
     interaction_preference: InteractionPref
     humor_rejected: bool
+    stop_voice: bool = False
+    language_used: str = "en"
+    response_length: str = "short"
+    suggested_task: Optional[Dict[str, object]] = None

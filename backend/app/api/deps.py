@@ -17,6 +17,7 @@ from app.db.repositories import InMemoryRepository, Repository
 from app.db.supabase_client import SupabaseRepository
 from app.games.library import FALLBACK_GAMES
 from app.llm.provider import LLMProvider, get_llm_provider
+from app.tasks.catalog import FALLBACK_WELLNESS_TASKS
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -25,6 +26,8 @@ bearer_scheme = HTTPBearer(auto_error=False)
 class AuthenticatedUser:
     user_id: str
     access_token: str
+    email: Optional[str] = None
+    full_name: str = ""
 
 
 _shared_in_memory_repo: Optional[InMemoryRepository] = None
@@ -37,7 +40,10 @@ def get_repository(settings: Settings = Depends(get_settings)) -> Repository:
     if settings.supabase_configured:
         return SupabaseRepository(settings)
     if _shared_in_memory_repo is None:
-        _shared_in_memory_repo = InMemoryRepository(initial_games=FALLBACK_GAMES)
+        _shared_in_memory_repo = InMemoryRepository(
+            initial_games=FALLBACK_GAMES,
+            initial_tasks=FALLBACK_WELLNESS_TASKS,
+        )
     return _shared_in_memory_repo
 
 
@@ -78,7 +84,24 @@ def _verify_hs256_jwt(token: str, secret: str) -> Dict[str, Any]:
     return payload
 
 
-def _try_verify_jwks(token: str, supabase_url: str, alg: str) -> Optional[str]:
+def _reject_if_anonymous_claims(payload: Dict[str, Any]) -> None:
+    if bool(payload.get("is_anonymous", False)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Anonymous guest sessions are disabled. Please sign in with a registered account.",
+        )
+
+
+def _extract_user_claims(payload: Dict[str, Any]) -> tuple[Optional[str], str]:
+    email = payload.get("email")
+    meta = payload.get("user_metadata")
+    full_name = ""
+    if isinstance(meta, dict):
+        full_name = str(meta.get("full_name") or "").strip()
+    return (str(email) if email else None), full_name
+
+
+def _try_verify_jwks(token: str, supabase_url: str, alg: str) -> Optional[Dict[str, Any]]:
     try:
         import jwt  # type: ignore[import-not-found]
         from jwt import PyJWKClient  # type: ignore[import-not-found]
@@ -96,15 +119,14 @@ def _try_verify_jwks(token: str, supabase_url: str, alg: str) -> Optional[str]:
             algorithms=[alg],
             options={"verify_aud": False},
         )
-        sub = payload.get("sub")
-        return str(sub) if sub else None
+        return payload if isinstance(payload, dict) else None
     except Exception:
         return None
 
 
 async def _verify_with_supabase_auth_api(
     token: str, settings: Settings
-) -> Optional[str]:
+) -> Optional[Dict[str, Any]]:
     if not settings.supabase_configured:
         return None
     url = f"{settings.supabase_url.rstrip('/')}/auth/v1/user"
@@ -120,8 +142,7 @@ async def _verify_with_supabase_auth_api(
             if resp.status_code != 200:
                 return None
             data = resp.json()
-            uid = data.get("id")
-            return str(uid) if uid else None
+            return data if isinstance(data, dict) else None
     except httpx.HTTPError:
         return None
 
@@ -130,11 +151,11 @@ async def verify_supabase_jwt(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     settings: Settings = Depends(get_settings),
 ) -> AuthenticatedUser:
-    """Verify Supabase JWT (HS256 secret, JWKS ES256/RS256 if available, or Auth /user fallback)."""
+    """Verify Supabase JWT and block unauthenticated or anonymous sessions."""
     if credentials is None or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing authentication token.",
+            detail="Missing authentication token. Please sign in to continue.",
         )
 
     token = credentials.credentials.strip()
@@ -151,33 +172,61 @@ async def verify_supabase_jwt(
     if alg == "HS256" and settings.supabase_jwt_secret:
         try:
             payload = _verify_hs256_jwt(token, settings.supabase_jwt_secret)
+            _reject_if_anonymous_claims(payload)
             sub = payload.get("sub")
             if not sub:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Token missing subject.",
                 )
-            return AuthenticatedUser(user_id=str(sub), access_token=token)
+            email, full_name = _extract_user_claims(payload)
+            return AuthenticatedUser(
+                user_id=str(sub),
+                access_token=token,
+                email=email,
+                full_name=full_name,
+            )
         except HTTPException:
             raise
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired token.",
+                detail="Invalid or expired authentication session.",
             ) from exc
 
     # 2. Asymmetric JWKS verification (ES256 / RS256) when crypto backend is available
     if settings.supabase_url and alg in ("ES256", "RS256"):
-        sub = _try_verify_jwks(token, settings.supabase_url, alg)
-        if sub:
-            return AuthenticatedUser(user_id=sub, access_token=token)
+        payload = _try_verify_jwks(token, settings.supabase_url, alg)
+        if payload:
+            _reject_if_anonymous_claims(payload)
+            sub = payload.get("sub")
+            if sub:
+                email, full_name = _extract_user_claims(payload)
+                return AuthenticatedUser(
+                    user_id=str(sub),
+                    access_token=token,
+                    email=email,
+                    full_name=full_name,
+                )
 
-    # 3. Direct validation against Supabase Auth endpoint (always works for ES256/RS256/HS256)
-    user_id = await _verify_with_supabase_auth_api(token, settings)
-    if user_id:
-        return AuthenticatedUser(user_id=user_id, access_token=token)
+    # 3. Direct validation against Supabase Auth /auth/v1/user (enforces revocation & confirmation)
+    user_data = await _verify_with_supabase_auth_api(token, settings)
+    if user_data and user_data.get("id"):
+        _reject_if_anonymous_claims(user_data)
+        if user_data.get("email") and not user_data.get("email_confirmed_at"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Please verify your email address before continuing.",
+            )
+        email, full_name = _extract_user_claims(user_data)
+        return AuthenticatedUser(
+            user_id=str(user_data["id"]),
+            access_token=token,
+            email=email,
+            full_name=full_name,
+        )
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate authentication credentials.",
+        detail="Your session has expired or is invalid. Please sign in again.",
     )

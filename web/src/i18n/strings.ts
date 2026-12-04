@@ -8,6 +8,11 @@ export const UI_STRINGS: Record<
     aiNotice: string;
     greetingTitle: string;
     greetingSubtitle: string;
+    publicCtaHint: string;
+    signInBtn: string;
+    createAccountBtn: string;
+    signOutBtn: string;
+    recentSessionsTitle: string;
     tapOrbSpeak: string;
     listeningHint: string;
     typeInstead: string;
@@ -26,6 +31,8 @@ export const UI_STRINGS: Record<
     stopAudio: string;
     mutedLabel: string;
     playGamesBtn: string;
+    tasksBtn: string;
+    tasksTitle: string;
     gamesTitle: string;
     anotherGame: string;
     returnToTopicPrompt: string;
@@ -38,6 +45,10 @@ export const UI_STRINGS: Record<
     callNow: string;
     trustedPersonHint: string;
     settingsTitle: string;
+    profileSectionTitle: string;
+    fullNameLabel: string;
+    emailLabel: string;
+    saveProfileBtn: string;
     languageLabel: string;
     voiceOutputLabel: string;
     humorLabel: string;
@@ -46,11 +57,6 @@ export const UI_STRINGS: Record<
     deleteSessionBtn: string;
     deleteAllBtn: string;
     confirmDeleteAll: string;
-    accountTitle: string;
-    guestBadge: string;
-    emailPlaceholder: string;
-    passwordPlaceholder: string;
-    signInEmail: string;
     offlineBanner: string;
     backHome: string;
   }
@@ -62,6 +68,11 @@ export const UI_STRINGS: Record<
     greetingTitle: 'Hey, I’m here to listen.',
     greetingSubtitle:
       'Share how your day feels—no unsolicited advice, no pressure.',
+    publicCtaHint: 'Sign in or create a verified account to start your private wellness space.',
+    signInBtn: 'Sign In',
+    createAccountBtn: 'Create Account',
+    signOutBtn: 'Sign Out',
+    recentSessionsTitle: 'Your recent conversations',
     tapOrbSpeak: 'Tap the orb to speak',
     listeningHint: 'Listening in English (en-IN)… tap orb to stop',
     typeInstead: 'Type instead',
@@ -76,6 +87,7 @@ export const UI_STRINGS: Record<
       LISTENING: 'Listening',
       COMFORT: 'Comfort',
       PLAYFUL: 'Playful',
+      ENGAGEMENT: 'Engagement',
       GUIDANCE: 'Guidance',
       QUIET: 'Quiet',
       SAFETY: 'Safety Support',
@@ -84,8 +96,9 @@ export const UI_STRINGS: Record<
     modeDescriptions: {
       LISTENING: 'Reflective listening with zero unsolicited advice.',
       COMFORT: 'Warm validation when things feel heavy.',
-      PLAYFUL: 'Light mini-games and gentle jokes as a breather.',
-      GUIDANCE: 'Practical, low-pressure ideas when you ask.',
+      PLAYFUL: 'Light jokes and warm humour when welcomed.',
+      ENGAGEMENT: 'Interactive riddles, emoji puzzles, and brain breathers.',
+      GUIDANCE: 'Practical, low-pressure ideas and clear answers when you ask.',
       QUIET: 'Respectful space with brief, calm replies.',
       SAFETY: 'Crisis care resources & direct human support links.',
       NORMAL: 'Balanced friendly conversation.',
@@ -102,7 +115,9 @@ export const UI_STRINGS: Record<
     stopAudio: 'Stop voice',
     mutedLabel: 'Voice muted',
     playGamesBtn: 'Mini-Games',
-    gamesTitle: 'Light Brain Breathers',
+    tasksBtn: 'Wellness Tasks',
+    tasksTitle: 'Gentle Wellness Activities',
+    gamesTitle: 'Interactive Mind Breathers',
     anotherGame: 'Try another one',
     returnToTopicPrompt: 'Ready to check back in on how you were feeling?',
     returnToChat: 'Back to conversation',
@@ -114,7 +129,11 @@ export const UI_STRINGS: Record<
       'As an AI companion, I cannot contact emergency services for you. Please reach out to someone you trust nearby or tap below to call directly.',
     callNow: 'Call',
     trustedPersonHint: 'Consider texting or calling a trusted friend, family member, or counselor right now.',
-    settingsTitle: 'Settings & Privacy',
+    settingsTitle: 'Profile, Settings & Privacy',
+    profileSectionTitle: 'Your Profile',
+    fullNameLabel: 'Full name',
+    emailLabel: 'Email address',
+    saveProfileBtn: 'Save profile',
     languageLabel: 'Language (Voice & Replies)',
     voiceOutputLabel: 'Speak AI replies aloud',
     humorLabel: 'Allow light jokes & mini-games',
@@ -122,17 +141,12 @@ export const UI_STRINGS: Record<
     privacyPoints: [
       'Raw microphone audio is NEVER recorded or stored.',
       'Inferred mood cues are used only per turn and NEVER saved permanently.',
-      'Conversation messages are NOT stored in browser localStorage.',
-      'Only your text messages, current mode, and preferences are stored under your private session, protected by Row Level Security.',
+      'Passwords and conversation messages are NEVER stored in browser localStorage.',
+      'Your conversations, profile, and preferences are protected by Supabase Auth and Row Level Security.',
     ],
-    deleteSessionBtn: 'Delete my session',
-    deleteAllBtn: 'Delete all my data',
-    confirmDeleteAll: 'Delete all sessions, messages, and preferences permanently?',
-    accountTitle: 'Guest & Account Access',
-    guestBadge: 'Signed in anonymously (no profile details needed)',
-    emailPlaceholder: 'Email (optional)',
-    passwordPlaceholder: 'Password',
-    signInEmail: 'Sign in with Email',
+    deleteSessionBtn: 'Delete current session',
+    deleteAllBtn: 'Delete all chat history',
+    confirmDeleteAll: 'Permanently delete all your conversation sessions and messages?',
     offlineBanner: 'You appear to be offline. Reconnect to continue chatting.',
     backHome: 'Home',
   },
@@ -143,6 +157,11 @@ export const UI_STRINGS: Record<
     greetingTitle: 'హాయ్, నేను వినడానికి సిద్ధంగా ఉన్నాను.',
     greetingSubtitle:
       'ఈ రోజు మీకు ఎలా అనిపిస్తుందో చెప్పండి—అడగకుండా సలహాలు ఇవ్వను.',
+    publicCtaHint: 'మీ వ్యక్తిగత సహచరుడిని ఉపయోగించడానికి సైన్ ఇన్ చేయండి లేదా కొత్త ఖాతా తెరవండి.',
+    signInBtn: 'సైన్ ఇన్',
+    createAccountBtn: 'కొత్త ఖాతా',
+    signOutBtn: 'సైన్ అవుట్',
+    recentSessionsTitle: 'మీ ఇటీవలి సంభాషణలు',
     tapOrbSpeak: 'మాట్లాడటానికి గోళాన్ని నొక్కండి',
     listeningHint: 'తెలుగులో వింటున్నాను (te-IN)… ఆపడానికి నొక్కండి',
     typeInstead: 'టైప్ చేయండి',
@@ -157,6 +176,7 @@ export const UI_STRINGS: Record<
       LISTENING: 'శ్రద్ధగా వింటోంది',
       COMFORT: 'ఓదార్పు',
       PLAYFUL: 'సరదా విరామం',
+      ENGAGEMENT: 'సరదా ఆటలు',
       GUIDANCE: 'సలహా',
       QUIET: 'నిశ్శబ్దం',
       SAFETY: 'భద్రతా సహాయం',
@@ -165,7 +185,8 @@ export const UI_STRINGS: Record<
     modeDescriptions: {
       LISTENING: 'సలహాలు లేకుండా శ్రద్ధగా వింటుంది.',
       COMFORT: 'కష్టమైన సమయంలో ఆప్యాయంగా అర్థం చేసుకుంటుంది.',
-      PLAYFUL: 'మనసు తేలికపడటానికి చిన్న ఆటలు మరియు జోకులు.',
+      PLAYFUL: 'మీరు కోరుకున్నప్పుడు తేలికపాటి జోకులు.',
+      ENGAGEMENT: 'సరదా పొడుపుకథలు, ఎమోజీ పజిల్స్ మరియు ఆటలు.',
       GUIDANCE: 'మీరు అడిగినప్పుడు మాత్రమే చిన్న, సులభమైన ఆలోచనలు.',
       QUIET: 'మీ ప్రశాంతతను గౌరవిస్తూ సంక్షిప్త సమాధానాలు.',
       SAFETY: 'అత్యవసర సహాయ నంబర్లు మరియు మద్దతు కార్డు.',
@@ -183,6 +204,8 @@ export const UI_STRINGS: Record<
     stopAudio: 'ఆపండి',
     mutedLabel: 'వాయిస్ మ్యూట్‌లో ఉంది',
     playGamesBtn: 'చిన్న ఆటలు',
+    tasksBtn: 'చిన్న పనులు',
+    tasksTitle: 'ప్రశాంతమైన చిన్న పనులు',
     gamesTitle: 'సరదా బ్రెయిన్ బ్రేక్',
     anotherGame: 'మరో ఆట చూడండి',
     returnToTopicPrompt: 'మళ్ళీ మన సంభాషణకు వెళ్దామా?',
@@ -195,7 +218,11 @@ export const UI_STRINGS: Record<
       'నేను ఒక AI సహాయకుడిని మాత్రమే — అత్యవసర సేవలకు స్వయంగా కాల్ చేయలేను. దయచేసి మీకు దగ్గరలో ఉన్న నమ్మకమైన వ్యక్తితో మాట్లాడి కింద ఉన్న నంబర్లకు కాల్ చేయండి.',
     callNow: 'కాల్',
     trustedPersonHint: 'మీకు నమ్మకమైన స్నేహితుడు లేదా కుటుంబ సభ్యుడికి వెంటనే ఫోన్ చేయండి.',
-    settingsTitle: 'సెట్టింగ్స్ & గోప్యత',
+    settingsTitle: 'ప్రొఫైల్, సెట్టింగ్స్ & గోప్యత',
+    profileSectionTitle: 'మీ ప్రొఫైల్',
+    fullNameLabel: 'పూర్తి పేరు',
+    emailLabel: 'ఈమెయిల్',
+    saveProfileBtn: 'ప్రొఫైల్ సేవ్ చేయండి',
     languageLabel: 'భాష (వాయిస్ & సమాధానాలు)',
     voiceOutputLabel: 'AI సమాధానాలను బిగ్గరగా చదవండి',
     humorLabel: 'సరదా జోకులు & చిన్న ఆటలను అనుమతించండి',
@@ -203,17 +230,12 @@ export const UI_STRINGS: Record<
     privacyPoints: [
       'మైక్రోఫోన్ ఆడియో ఎప్పుడూ రికార్డ్ లేదా సేవ్ చేయబడదు.',
       'భావోద్వేగ అంచనాలు శాశ్వతంగా డేటాబేస్‌లో సేవ్ చేయబడవు.',
-      'సంభాషణ మెసేజ్‌లు బ్రౌజర్ localStorage లో సేవ్ చేయబడవు.',
-      'మీ టెక్స్ట్ మెసేజ్‌లు మరియు సెట్టింగ్స్ మాత్రమే Row Level Security తో రక్షించబడతాయి.',
+      'పాస్‌వర్డ్‌లు మరియు సంభాషణ మెసేజ్‌లు localStorage లో సేవ్ చేయబడవు.',
+      'మీ మెసేజ్‌లు Supabase Auth మరియు Row Level Security ద్వారా రక్షించబడతాయి.',
     ],
-    deleteSessionBtn: 'ఈ సెషన్‌ను తొలగించు',
-    deleteAllBtn: 'నా డేటా మొత్తాన్ని తొలగించు',
-    confirmDeleteAll: 'మీ సెషన్లు, మెసేజ్‌లు మరియు సెట్టింగ్స్ అన్నీ శాశ్వతంగా తొలగించాలా?',
-    accountTitle: 'గెస్ట్ & ఖాతా వివరాలు',
-    guestBadge: 'అజ్ఞాత గెస్ట్‌గా లాగిన్ అయ్యారు (వివరాలు అవసరం లేదు)',
-    emailPlaceholder: 'ఈమెయిల్ (ఐచ్ఛికం)',
-    passwordPlaceholder: 'పాస్‌వర్డ్',
-    signInEmail: 'ఈమెయిల్‌తో సైన్ ఇన్',
+    deleteSessionBtn: 'ప్రస్తుత సెషన్‌ను తొలగించు',
+    deleteAllBtn: 'సంభాషణలన్నీ తొలగించు',
+    confirmDeleteAll: 'మీ అన్ని సెషన్లు మరియు మెసేజ్‌లను శాశ్వతంగా తొలగించాలా?',
     offlineBanner: 'మీరు ఆఫ్‌లైన్‌లో ఉన్నారు. చాట్ చేయడానికి ఇంటర్నెట్ కనెక్ట్ చేయండి.',
     backHome: 'హోమ్',
   },

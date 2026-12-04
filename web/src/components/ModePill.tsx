@@ -14,6 +14,7 @@ const MODE_COLORS: Record<ModeType, string> = {
   LISTENING: 'bg-sage/35 text-espresso border-sage/70',
   COMFORT: 'bg-rose/30 text-espresso border-rose/60',
   PLAYFUL: 'bg-mocha/85 text-espresso border-latte',
+  ENGAGEMENT: 'bg-mocha/85 text-espresso border-rose/70',
   GUIDANCE: 'bg-mocha/85 text-espresso border-burgundy/40',
   QUIET: 'bg-white/75 text-espresso border-latte',
   SAFETY: 'bg-burgundy text-ivory border-burgundy',
@@ -23,6 +24,7 @@ const MODE_COLORS: Record<ModeType, string> = {
 const SWITCHABLE_MODES: Exclude<ModeType, 'SAFETY' | 'NORMAL' | 'COMFORT'>[] = [
   'LISTENING',
   'PLAYFUL',
+  'ENGAGEMENT',
   'GUIDANCE',
   'QUIET',
 ];
@@ -77,7 +79,7 @@ export const ModePill: React.FC<ModePillProps> = ({
             ) : (
               <div className="space-y-2.5">
                 {SWITCHABLE_MODES.filter(
-                  (m) => m !== 'PLAYFUL' || humorEnabled
+                  (m) => (m !== 'PLAYFUL' && m !== 'ENGAGEMENT') || humorEnabled
                 ).map((candidate) => {
                   const active = candidate === mode;
                   return (

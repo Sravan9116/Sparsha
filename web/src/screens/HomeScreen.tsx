@@ -11,16 +11,24 @@ import {
   MessageSquareText,
   Mic,
   Play,
+  RefreshCw,
+  Repeat,
   Send,
   ShieldCheck,
   Smile,
   Sparkles,
   Square,
+  Timer,
   UserPlus,
   Volume2,
 } from 'lucide-react';
 import { GlowingOrb } from '../components/GlowingOrb';
 import { UI_STRINGS } from '../i18n/strings';
+import {
+  describeVoiceState,
+  VOICE_PAUSE_OPTIONS,
+  type VoiceState,
+} from '../speech/useSpeech';
 import type {
   Language,
   LanguageMode,
@@ -49,16 +57,27 @@ interface HomeScreenProps {
   taskLogs: UserTaskLogItem[];
   draftText: string;
   voiceDraftPending: boolean;
+  voiceState: VoiceState;
+  interimTranscript: string;
+  continuousVoice: boolean;
+  continuousSupported: boolean;
+  silenceTimeoutMs: number;
   isListening: boolean;
   isSpeaking: boolean;
   sending: boolean;
   recognitionSupported: boolean;
   speechError: string | null;
   errorBanner: string | null;
+  errorCode: string | null;
+  canRetry: boolean;
+  onRetryLast: () => void;
   onDraftChange: (val: string) => void;
   onClearDraft: () => void;
   onSendFromHome: () => void;
   onToggleLanguageMode: (langMode: LanguageMode) => void;
+  onToggleContinuousVoice: () => void;
+  onChangeSilenceTimeout: (ms: number) => void;
+  onStopAllVoice: () => void;
   onSelectVoiceId: (voiceId: string) => void;
   onPreviewVoice: (voiceId: string, lang: Language) => void;
   onStopPreview: () => void;
@@ -94,20 +113,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   taskLogs,
   draftText,
   voiceDraftPending,
+  voiceState,
+  interimTranscript,
+  continuousVoice,
+  continuousSupported,
+  silenceTimeoutMs,
   isListening,
   isSpeaking,
   sending,
   recognitionSupported,
   speechError,
   errorBanner,
+  errorCode,
+  canRetry,
+  onRetryLast,
   onDraftChange,
   onClearDraft,
   onSendFromHome,
   onToggleLanguageMode,
+  onToggleContinuousVoice,
+  onChangeSilenceTimeout,
+  onStopAllVoice,
   onSelectVoiceId,
   onPreviewVoice,
   onStopPreview,
-  onStopSpeaking,
   onOrbTap,
   onTypeInstead,
   onQuickInteraction,
@@ -279,21 +308,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }
 
   // Authenticated Full-Width Dashboard Home
-  const voiceStatusLabel = sending
-    ? language === 'te'
-      ? 'ఆలోచిస్తున్నాను…'
-      : 'Processing response…'
-    : isListening
-      ? language === 'te'
-        ? 'వింటున్నాను… ఆపడానికి మైక్ నొక్కండి'
-        : 'Listening… tap stop when finished'
-      : isSpeaking
-        ? language === 'te'
-          ? 'మాట్లాడుతున్నాను…'
-          : 'Speaking aloud…'
-        : language === 'te'
-          ? 'మాట్లాడటానికి మైక్ నొక్కండి'
-          : 'Idle — tap microphone to speak';
+  const voiceStatusLabel = describeVoiceState(voiceState, language);
 
   const quickOptions: {
     mode: 'LISTENING' | 'PLAYFUL' | 'GUIDANCE';
@@ -407,7 +422,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
                   isListening
                     ? 'bg-rose/45 text-burgundy'
-                    : sending
+                    : sending || voiceState === 'SENDING_TO_BACKEND' || voiceState === 'RECEIVING_RESPONSE'
                       ? 'bg-mocha text-espresso'
                       : isSpeaking
                         ? 'bg-sage/45 text-espresso'
@@ -416,22 +431,36 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    isListening
-                      ? 'animate-pulse bg-burgundy'
-                      : sending
-                        ? 'animate-pulse bg-taupe'
-                        : isSpeaking
-                          ? 'bg-espresso'
-                          : 'bg-taupe/60'
+                    voiceState === 'IDLE' && !sending ? 'bg-taupe/60' : 'animate-pulse bg-burgundy'
                   }`}
                 />
-                {sending ? 'Processing' : isListening ? 'Listening' : isSpeaking ? 'Speaking' : 'Idle'}
+                {voiceStatusLabel}
               </span>
             </div>
 
             {errorBanner && (
-              <div className="mt-4 rounded-xl border border-rose bg-rose/15 px-3.5 py-2.5 text-xs font-medium text-burgundy">
-                {errorBanner}
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose bg-rose/15 px-3.5 py-2.5 text-xs font-medium text-burgundy">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p>{errorBanner}</p>
+                  {(errorCode === 'llm_not_configured' || errorCode === 'llm_auth_failed') && (
+                    <p className="text-[11px] text-espresso/80">
+                      Set a valid <code className="rounded bg-white/80 px-1 py-0.5 font-mono">LLM_API_KEY</code> in{' '}
+                      <code className="rounded bg-white/80 px-1 py-0.5 font-mono">backend/.env</code>, restart the
+                      backend, and tap Retry.
+                    </p>
+                  )}
+                </div>
+                {canRetry && (
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={onRetryLast}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-burgundy px-3 py-1.5 text-[11px] font-semibold text-ivory hover:bg-taupe disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry
+                  </button>
+                )}
               </div>
             )}
 
@@ -457,7 +486,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <div className="text-sm font-bold text-espresso">{voiceStatusLabel}</div>
                   <p className="mt-1 max-w-sm text-xs leading-relaxed text-taupe">
                     {recognitionSupported
-                      ? 'Tap the orb to dictate your message cleanly. You can edit any spoken transcript before sending.'
+                      ? isListening
+                        ? interimTranscript || draftText || 'Speak naturally — short pauses will not cut off your thought.'
+                        : continuousSupported
+                          ? 'Tap the orb to talk. Continuous voice waits patiently during natural pauses and resumes after replies.'
+                          : 'Tap the orb to talk. Auto-recovery resumes listening smoothly across pauses on this device.'
                       : 'Voice recognition is unavailable in this browser—use the text composer right below.'}
                   </p>
                   <div className="mt-3 flex flex-wrap justify-center gap-2 sm:justify-start">
@@ -484,15 +517,49 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       )}
                     </button>
 
-                    {(isSpeaking || sending) && (
+                    {(isSpeaking || sending || voiceState !== 'IDLE') && (
                       <button
                         type="button"
-                        onClick={onStopSpeaking}
+                        onClick={onStopAllVoice}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-latte bg-white px-3.5 py-2 text-xs font-semibold text-espresso hover:bg-mocha/50"
                       >
                         <Square className="h-3.5 w-3.5 fill-burgundy text-burgundy" />
-                        Stop Audio
+                        {isSpeaking ? 'Stop Audio' : 'Stop Voice'}
                       </button>
+                    )}
+
+                    {recognitionSupported && (
+                      <>
+                        <button
+                          type="button"
+                          aria-pressed={continuousVoice}
+                          onClick={onToggleContinuousVoice}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                            continuousVoice
+                              ? 'border-burgundy/40 bg-mocha/45 text-burgundy'
+                              : 'border-latte bg-white text-taupe hover:bg-mocha/30'
+                          }`}
+                        >
+                          <Repeat className="h-3.5 w-3.5" />
+                          <span>{continuousVoice ? 'Continuous' : 'One-turn'}</span>
+                        </button>
+
+                        <label className="inline-flex items-center gap-1.5 rounded-xl border border-latte bg-white px-3 py-2 text-xs font-medium text-espresso">
+                          <Timer className="h-3.5 w-3.5 text-burgundy" />
+                          <select
+                            aria-label="Silence wait before auto-send"
+                            value={silenceTimeoutMs}
+                            onChange={(e) => onChangeSilenceTimeout(Number(e.target.value))}
+                            className="bg-transparent text-xs font-semibold text-espresso focus:outline-none"
+                          >
+                            {VOICE_PAUSE_OPTIONS.map((opt) => (
+                              <option key={opt.ms} value={opt.ms}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </>
                     )}
                   </div>
                 </div>

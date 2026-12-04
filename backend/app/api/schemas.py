@@ -244,7 +244,7 @@ class HealthResponse(BaseModel):
     version: str
     fixed_style: bool
     llm_provider: str
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_configured: bool
     llm_config_error: Optional[str] = None
     tts_provider: str = "edge"

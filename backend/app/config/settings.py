@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     # Provider-agnostic LLM configuration
     llm_provider: str = "gemini"
     llm_api_key: str = ""
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_base_url: str = ""
     llm_timeout_seconds: float = 15.0
     llm_max_retries: int = 2

@@ -89,8 +89,8 @@ def test_concise_and_detailed_prompt_instructions() -> None:
 def test_permission_before_unsolicited_game_then_accept(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "bored_distraction",
                 "expressed_emotion": "tired",
                 "interaction_preference": "none",
@@ -100,8 +100,8 @@ def test_permission_before_unsolicited_game_then_accept(repo, test_settings) -> 
                 "wants_engagement": True,
                 "requires_safety_review": False,
             },
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "accept_game",
                 "expressed_emotion": "open",
                 "interaction_preference": "welcomes_humor",
@@ -155,8 +155,8 @@ def test_all_six_interactive_game_types_supported(repo, test_settings) -> None:
 def test_wellness_tasks_lifecycle_and_contextual_suggestion(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "screen_fatigue",
                 "expressed_emotion": "tired",
                 "interaction_preference": "wants_advice",
@@ -219,8 +219,8 @@ def test_wellness_tasks_lifecycle_and_contextual_suggestion(repo, test_settings)
 def test_chat_stream_sse_emits_deltas_and_done(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "greeting",
                 "expressed_emotion": "neutral",
                 "interaction_preference": "none",
@@ -251,8 +251,8 @@ def test_chat_stream_sse_emits_deltas_and_done(repo, test_settings) -> None:
 def test_my_insights_aggregates_real_sessions_and_tasks_only(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "greeting",
                 "expressed_emotion": "neutral",
                 "interaction_preference": "wants_to_vent",

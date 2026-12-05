@@ -10,6 +10,7 @@ import {
 import {
   ApiError,
   friendlyApiError,
+  probeAndAutoSelectBaseUrl,
   registerUnauthorizedHandler,
   sparshaApi,
 } from './api/client';
@@ -22,7 +23,10 @@ import {
   SignUpScreen,
   VerifyEmailScreen,
 } from './screens/AuthScreens';
-import { ConversationScreen } from './screens/ConversationScreen';
+import {
+  ConversationScreen,
+  type ChatLifecycleStage,
+} from './screens/ConversationScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { InsightsScreen } from './screens/InsightsScreen';
 import { PlayfulScreen } from './screens/PlayfulScreen';
@@ -30,6 +34,7 @@ import { SettingsScreen } from './screens/SettingsScreen';
 import { TasksScreen } from './screens/TasksScreen';
 import { useSpeech, type VoiceState } from './speech/useSpeech';
 import type {
+  ActiveGameState,
   ChatMessage,
   CrisisResource,
   GamePayload,
@@ -187,6 +192,10 @@ const SparshaRoutes: React.FC = () => {
   const [draftText, setDraftText] = useState<string>('');
   const [voiceDraftPending, setVoiceDraftPending] = useState<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
+  const [chatStage, setChatStage] = useState<ChatLifecycleStage>('idle');
+  const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
+  const [activeGame, setActiveGame] = useState<ActiveGameState | null>(null);
+  const [gameBusy, setGameBusy] = useState<boolean>(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [failedPayload, setFailedPayload] = useState<{
@@ -194,6 +203,7 @@ const SparshaRoutes: React.FC = () => {
     inputType: 'voice' | 'text';
     langMode: LanguageMode;
   } | null>(null);
+  const inFlightMessageRef = useRef<string | null>(null);
 
   const [safetyLevel, setSafetyLevel] = useState<'none' | 'moderate' | 'high'>('none');
   const [showHelpCard, setShowHelpCard] = useState<boolean>(false);
@@ -266,10 +276,12 @@ const SparshaRoutes: React.FC = () => {
   const chatAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    sparshaApi
-      .listTtsVoices()
-      .then((res) => setVoices(res.voices))
-      .catch(() => {});
+    void probeAndAutoSelectBaseUrl().finally(() => {
+      sparshaApi
+        .listTtsVoices()
+        .then((res) => setVoices(res.voices))
+        .catch(() => {});
+    });
   }, []);
 
   useEffect(() => {
@@ -418,6 +430,9 @@ const SparshaRoutes: React.FC = () => {
     speech.stopAllVoice();
     speech.syncCommittedDraft('');
     setSending(false);
+    setChatStage('idle');
+    setLastLatencyMs(null);
+    setActiveGame(null);
     setDraftText('');
     setVoiceDraftPending(false);
     setErrorBanner(null);
@@ -467,7 +482,12 @@ const SparshaRoutes: React.FC = () => {
   ) => {
     const cleaned = textToSend.trim();
     if (!cleaned) return;
+    if (chatAbortRef.current && inFlightMessageRef.current === cleaned) {
+      return;
+    }
 
+    const reqStartedAt = performance.now();
+    inFlightMessageRef.current = cleaned;
     chatAbortRef.current?.abort();
     const shouldResumeVoice = inputType === 'voice' && continuousVoice && !speech.voiceMuted;
     speech.stopSpeaking(false);
@@ -482,6 +502,7 @@ const SparshaRoutes: React.FC = () => {
     setErrorCode(null);
     setFailedPayload(null);
     setSending(true);
+    setChatStage('sending');
 
     const activeLangMode = overrideLangMode || languageMode;
     const hasTeluguScript = /[\u0C00-\u0C7F]/.test(cleaned);
@@ -551,6 +572,9 @@ const SparshaRoutes: React.FC = () => {
         },
         {
           signal: controller.signal,
+          onStatus: ({ stage }) => {
+            setChatStage(stage);
+          },
           onMeta: (meta) => {
             setMode(meta.mode);
             if (meta.stop_voice || meta.mode === 'QUIET') {
@@ -585,6 +609,11 @@ const SparshaRoutes: React.FC = () => {
             setShowHelpCard(res.show_help_card);
             setCrisisResources(res.crisis_resources || []);
             if (res.game) setCurrentGame(res.game);
+            setActiveGame(res.active_game ?? null);
+            setLastLatencyMs(
+              res.timings?.total_ms ?? Math.round(performance.now() - reqStartedAt)
+            );
+            setChatStage('completed');
             if (res.language_used && activeLangMode === 'auto') {
               setLanguage(res.language_used);
             }
@@ -648,6 +677,7 @@ const SparshaRoutes: React.FC = () => {
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       speech.stopAllVoice();
+      setChatStage('failed');
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId && m.id !== streamBotId));
       setDraftText(cleaned);
       speech.syncCommittedDraft(cleaned);
@@ -659,6 +689,7 @@ const SparshaRoutes: React.FC = () => {
     } finally {
       if (chatAbortRef.current === controller) {
         chatAbortRef.current = null;
+        inFlightMessageRef.current = null;
       }
       setSending(false);
     }
@@ -771,6 +802,9 @@ const SparshaRoutes: React.FC = () => {
     speech.stopAllVoice();
     speech.syncCommittedDraft('');
     setSending(false);
+    setChatStage('idle');
+    setLastLatencyMs(null);
+    setActiveGame(null);
     setDraftText('');
     setVoiceDraftPending(false);
     setErrorBanner(null);
@@ -779,11 +813,15 @@ const SparshaRoutes: React.FC = () => {
     setCurrentGame(null);
 
     try {
-      const history = await sparshaApi.getSessionMessages(accessToken, targetSessionId);
+      const [history, resumedGame] = await Promise.all([
+        sparshaApi.getSessionMessages(accessToken, targetSessionId),
+        sparshaApi.getSessionGameState(accessToken, targetSessionId).catch(() => null),
+      ]);
       setSessionId(history.session_id);
       setMode(history.current_mode);
       setSafetyLevel(history.current_mode === 'SAFETY' ? 'high' : 'none');
       setShowHelpCard(history.current_mode === 'SAFETY');
+      setActiveGame(resumedGame && resumedGame.status !== 'exited' ? resumedGame : null);
       setMessages(
         history.messages.map((m) => ({
           id: m.id,
@@ -894,6 +932,9 @@ const SparshaRoutes: React.FC = () => {
       setShowHelpCard(false);
       setCrisisResources([]);
       setCurrentGame(null);
+      setActiveGame(null);
+      setChatStage('idle');
+      setLastLatencyMs(null);
     }
   };
 
@@ -919,6 +960,97 @@ const SparshaRoutes: React.FC = () => {
     setShowHelpCard(false);
     setCrisisResources([]);
     setCurrentGame(null);
+    setActiveGame(null);
+    setChatStage('idle');
+    setLastLatencyMs(null);
+  };
+
+  const handleStartInChatGame = async (gameType?: GameType) => {
+    if (!accessToken) {
+      requireLoginRedirect('/chat');
+      return;
+    }
+    setGameBusy(true);
+    setErrorBanner(null);
+    try {
+      const { token, sid } = await ensureSession();
+      const res = await sparshaApi.startSessionGame(token, sid, {
+        game_type: gameType,
+        language,
+      });
+      setMode(res.mode);
+      setActiveGame(res.active_game);
+      if (res.active_game.game) setCurrentGame(res.active_game.game);
+      const botId = `game-${Date.now()}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: botId,
+          role: 'assistant',
+          content: res.reply,
+          mode: res.mode,
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      if (!speech.voiceMuted) {
+        speech.speakText(res.reply, botId, languageMode);
+      }
+    } catch (err) {
+      const friendly = friendlyApiError(err);
+      setErrorBanner(friendly.message);
+      setErrorCode(friendly.errorCode || null);
+    } finally {
+      setGameBusy(false);
+    }
+  };
+
+  const handleGameAction = async (
+    action: 'answer' | 'hint' | 'next' | 'restart' | 'exit' | 'reveal',
+    answer?: string
+  ) => {
+    if (!accessToken || !sessionId) return;
+    setGameBusy(true);
+    try {
+      const res = await sparshaApi.sendGameAction(accessToken, sessionId, {
+        action,
+        answer,
+        language,
+      });
+      setMode(res.mode);
+      setActiveGame(res.active_game.status === 'exited' ? null : res.active_game);
+      const nowIso = new Date().toISOString();
+      const botId = `game-bot-${Date.now()}`;
+      setMessages((prev) => [
+        ...prev,
+        ...(action === 'answer' && answer
+          ? [
+              {
+                id: `game-u-${Date.now()}`,
+                role: 'user' as const,
+                content: answer,
+                mode: res.mode,
+                created_at: nowIso,
+              },
+            ]
+          : []),
+        {
+          id: botId,
+          role: 'assistant' as const,
+          content: res.reply,
+          mode: res.mode,
+          created_at: nowIso,
+        },
+      ]);
+      if (!speech.voiceMuted) {
+        speech.speakText(res.reply, botId, languageMode);
+      }
+    } catch (err) {
+      const friendly = friendlyApiError(err);
+      setErrorBanner(friendly.message);
+      setErrorCode(friendly.errorCode || null);
+    } finally {
+      setGameBusy(false);
+    }
   };
 
   const handleSignOut = async () => {
@@ -931,6 +1063,9 @@ const SparshaRoutes: React.FC = () => {
     setErrorBanner(null);
     setErrorCode(null);
     setFailedPayload(null);
+    setActiveGame(null);
+    setChatStage('idle');
+    setLastLatencyMs(null);
     await signOut();
     setSessionId(null);
     setMessages([]);
@@ -1154,6 +1289,10 @@ const SparshaRoutes: React.FC = () => {
                 recognitionSupported={speech.recognitionSupported}
                 speechError={speech.speechError}
                 sending={sending}
+                chatStage={chatStage}
+                lastLatencyMs={lastLatencyMs}
+                activeGame={activeGame}
+                gameBusy={gameBusy}
                 errorBanner={errorBanner}
                 errorCode={errorCode}
                 canRetry={Boolean(failedPayload)}
@@ -1206,6 +1345,8 @@ const SparshaRoutes: React.FC = () => {
                 onResumeSession={(sid) => void handleResumeSession(sid)}
                 onDeleteSessionById={handleDeleteSessionById}
                 onOpenGames={handleOpenGames}
+                onStartInChatGame={(gt) => void handleStartInChatGame(gt)}
+                onGameAction={(act, ans) => void handleGameAction(act, ans)}
                 onOpenSuggestedTask={(tid) => handleOpenTasks(tid)}
               />
             )}

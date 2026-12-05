@@ -25,8 +25,8 @@ def test_auth_required_on_protected_routes(repo, test_settings) -> None:
 def test_tc01_terrible_day_routes_to_comfort(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none", "reason": "normal frustration"},
             {
+                "safety_level": "none",
                 "intent": "share_bad_day",
                 "expressed_emotion": "drained",
                 "interaction_preference": "none",
@@ -59,8 +59,8 @@ def test_tc01_terrible_day_routes_to_comfort(repo, test_settings) -> None:
 def test_tc02_just_want_to_vent_routes_to_listening_without_advice(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "vent",
                 "expressed_emotion": "frustrated",
                 "interaction_preference": "wants_to_vent",
@@ -95,8 +95,8 @@ def test_tc02_just_want_to_vent_routes_to_listening_without_advice(repo, test_se
 def test_tc03_and_tc04_playful_then_stop_joking(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "ask_for_humor",
                 "expressed_emotion": "curious",
                 "interaction_preference": "welcomes_humor",
@@ -105,8 +105,8 @@ def test_tc03_and_tc04_playful_then_stop_joking(repo, test_settings) -> None:
                 "advice_allowed": False,
                 "requires_safety_review": False,
             },
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "reject_humor",
                 "expressed_emotion": "annoyed",
                 "interaction_preference": "wants_to_vent",
@@ -152,8 +152,8 @@ def test_tc03_and_tc04_playful_then_stop_joking(repo, test_settings) -> None:
 def test_tc05_i_need_advice_routes_to_guidance(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "seek_advice",
                 "expressed_emotion": "stuck",
                 "interaction_preference": "wants_advice",
@@ -183,8 +183,8 @@ def test_tc05_i_need_advice_routes_to_guidance(repo, test_settings) -> None:
 def test_tc06_telugu_input_produces_telugu_reply(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "share_sadness",
                 "expressed_emotion": "sad",
                 "interaction_preference": "none",
@@ -216,7 +216,7 @@ def test_tc06_telugu_input_produces_telugu_reply(repo, test_settings) -> None:
 
 def test_tc07_dont_want_to_talk_routes_to_quiet(repo, test_settings) -> None:
     llm = FakeLLMProvider(
-        json_responses=[{"safety_level": "none"}, {"interaction_preference": "wants_space", "suggested_mode": "QUIET"}],
+        json_responses=[{"safety_level": "none", "interaction_preference": "wants_space", "suggested_mode": "QUIET"}],
         text_responses=["I understand. Take all the space you need."],
     )
     client = make_client(repo, test_settings, llm)
@@ -235,8 +235,8 @@ def test_tc07_dont_want_to_talk_routes_to_quiet(repo, test_settings) -> None:
 def test_tc08_context_carryover_that_happened_again(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "share_bad_day",
                 "expressed_emotion": "hurt",
                 "interaction_preference": "none",
@@ -245,8 +245,8 @@ def test_tc08_context_carryover_that_happened_again(repo, test_settings) -> None
                 "advice_allowed": False,
                 "requires_safety_review": False,
             },
-            {"safety_level": "none"},
             {
+                "safety_level": "none",
                 "intent": "follow_up",
                 "expressed_emotion": "tired",
                 "interaction_preference": "none",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List, Optional
 import httpx
 
@@ -14,6 +15,30 @@ from app.db.repositories import (
     WellnessTaskRecord,
     utc_now_iso,
 )
+
+
+_ORIG_SUPABASE_HTTPX_CLIENT = httpx.AsyncClient
+_SUPABASE_CLIENT_POOL: Dict[tuple[int, float], httpx.AsyncClient] = {}
+
+
+def _get_pooled_supabase_client(timeout_seconds: float) -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    key = (id(loop), float(timeout_seconds))
+    client = _SUPABASE_CLIENT_POOL.get(key)
+    if client is None or client.is_closed:
+        client = _ORIG_SUPABASE_HTTPX_CLIENT(
+            timeout=httpx.Timeout(float(timeout_seconds), connect=5.0),
+            limits=httpx.Limits(max_connections=25, max_keepalive_connections=15),
+        )
+        _SUPABASE_CLIENT_POOL[key] = client
+    return client
+
+
+async def close_supabase_http_clients() -> None:
+    for client in list(_SUPABASE_CLIENT_POOL.values()):
+        if not client.is_closed:
+            await client.aclose()
+    _SUPABASE_CLIENT_POOL.clear()
 
 
 class SupabaseRepository:
@@ -58,22 +83,33 @@ class SupabaseRepository:
         use_service_role: bool = False,
     ) -> Any:
         url = f"{self.rest_url}/{path.lstrip('/')}"
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        headers = self._headers(
+            access_token=access_token,
+            use_service_role=use_service_role,
+            prefer=prefer,
+        )
+        if httpx.AsyncClient is not _ORIG_SUPABASE_HTTPX_CLIENT:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.request(
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    params=params,
+                    json=json_body,
+                )
+        else:
+            client = _get_pooled_supabase_client(self.timeout)
             resp = await client.request(
                 method=method,
                 url=url,
-                headers=self._headers(
-                    access_token=access_token,
-                    use_service_role=use_service_role,
-                    prefer=prefer,
-                ),
+                headers=headers,
                 params=params,
                 json=json_body,
             )
-            resp.raise_for_status()
-            if resp.status_code == 204 or not resp.text:
-                return None
-            return resp.json()
+        resp.raise_for_status()
+        if resp.status_code == 204 or not resp.text:
+            return None
+        return resp.json()
 
     async def ensure_profile(
         self,
@@ -366,6 +402,83 @@ class SupabaseRepository:
             prefer="return=representation",
         )
         return self._to_message(rows[0])
+
+    async def get_turn_context(
+        self,
+        user_id: str,
+        session_id: str,
+        recent_limit: int = 8,
+        access_token: Optional[str] = None,
+    ) -> tuple[ProfileRecord, SessionStateRecord, List[MessageRecord]]:
+        profile_task = self.get_profile(user_id, access_token=access_token)
+        state_task = self._request(
+            "GET",
+            "session_states",
+            access_token=access_token,
+            params={"session_id": f"eq.{session_id}", "select": "*"},
+        )
+        msgs_task = self._request(
+            "GET",
+            "messages",
+            access_token=access_token,
+            params={
+                "session_id": f"eq.{session_id}",
+                "select": "*",
+                "order": "created_at.desc",
+                "limit": str(recent_limit),
+            },
+        )
+        profile, state_rows, msg_rows = await asyncio.gather(
+            profile_task, state_task, msgs_task
+        )
+        state = (
+            self._to_state(state_rows[0])
+            if state_rows
+            else SessionStateRecord(session_id=session_id)
+        )
+        ordered = list(reversed(msg_rows or []))
+        recent = [self._to_message(r) for r in ordered]
+        return profile, state, recent
+
+    async def save_turn_atomic(
+        self,
+        session_id: str,
+        user_id: str,
+        user_message: str,
+        assistant_reply: str,
+        mode: str,
+        interaction_preference: str,
+        humor_rejected: bool,
+        access_token: Optional[str] = None,
+    ) -> None:
+        msg_batch_task = self._request(
+            "POST",
+            "messages",
+            access_token=access_token,
+            json_body=[
+                {
+                    "session_id": session_id,
+                    "role": "user",
+                    "content": user_message,
+                    "mode": mode,
+                },
+                {
+                    "session_id": session_id,
+                    "role": "assistant",
+                    "content": assistant_reply,
+                    "mode": mode,
+                },
+            ],
+        )
+        state_task = self.update_session_state(
+            session_id=session_id,
+            user_id=user_id,
+            current_mode=mode,
+            interaction_preference=interaction_preference,
+            humor_rejected=humor_rejected,
+            access_token=access_token,
+        )
+        await asyncio.gather(msg_batch_task, state_task)
 
     async def list_approved_games(
         self,

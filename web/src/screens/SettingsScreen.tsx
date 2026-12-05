@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   LogOut,
   Play,
+  RefreshCw,
+  Server,
   ShieldCheck,
   SlidersHorizontal,
   Square,
@@ -11,6 +13,13 @@ import {
   User,
   Volume2,
 } from 'lucide-react';
+import {
+  getApiBaseOverride,
+  getApiBaseUrl,
+  probeServerHealth,
+  setApiBaseOverride,
+  sparshaApi,
+} from '../api/client';
 import { UI_STRINGS } from '../i18n/strings';
 import type {
   Language,
@@ -91,6 +100,39 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [serverInput, setServerInput] = useState<string>(() => getApiBaseOverride() || getApiBaseUrl());
+  const [activeServerUrl, setActiveServerUrl] = useState<string>(() => getApiBaseUrl());
+  const [connCheckStatus, setConnCheckStatus] = useState<string | null>(null);
+  const [connChecking, setConnChecking] = useState(false);
+
+  const handleTestServer = async (overrideUrl?: string | null) => {
+    setConnChecking(true);
+    setConnCheckStatus(null);
+    try {
+      if (overrideUrl !== undefined) {
+        const applied = setApiBaseOverride(overrideUrl);
+        setActiveServerUrl(applied);
+        setServerInput(overrideUrl || applied);
+      }
+      const health = await probeServerHealth(undefined, 4500);
+      if (!health.ok) {
+        setConnCheckStatus(`Unreachable: ${health.error || 'timeout'} (${health.url})`);
+        return;
+      }
+      let llmNote = health.llmConfigured ? `LLM configured (${health.llmModel})` : 'LLM key missing';
+      try {
+        const llm = await sparshaApi.checkLlmHealth();
+        llmNote = `${llm.provider}/${llm.model} connected`;
+      } catch (err) {
+        llmNote = err instanceof Error ? err.message : llmNote;
+      }
+      setConnCheckStatus(
+        `Connected to ${health.url} in ${health.latencyMs}ms — ${llmNote}`
+      );
+    } finally {
+      setConnChecking(false);
+    }
+  };
 
   useEffect(() => {
     setFullName(profile?.full_name || '');
@@ -556,6 +598,66 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 {t.deleteAllBtn}
               </button>
             </div>
+          </section>
+
+          {/* Mobile & Backend Connectivity Diagnostics */}
+          <section className="surface-card space-y-3 rounded-2xl p-5 sm:p-6">
+            <div className="flex items-center gap-2">
+              <Server className="h-4 w-4 text-burgundy" />
+              <h2 className="text-sm font-bold text-espresso">Server & Mobile Connectivity</h2>
+            </div>
+            <p className="text-xs text-taupe">
+              Active endpoint:{' '}
+              <code className="rounded bg-ivory px-1.5 py-0.5 font-mono text-espresso">
+                {activeServerUrl}
+              </code>
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="url"
+                value={serverInput}
+                onChange={(e) => setServerInput(e.target.value)}
+                placeholder="http://172.22.4.70:8000"
+                className="min-w-0 flex-1 rounded-xl border border-latte/70 bg-ivory px-3 py-2 text-xs font-mono text-espresso focus:border-burgundy focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={connChecking}
+                onClick={() => void handleTestServer(serverInput.trim() || null)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-burgundy px-3.5 py-2 text-xs font-semibold text-ivory hover:bg-taupe disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${connChecking ? 'animate-spin' : ''}`} />
+                Save & Test
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleTestServer('http://172.22.4.70:8000')}
+                className="rounded-lg border border-latte bg-ivory px-2.5 py-1 text-[11px] font-semibold text-espresso hover:bg-mocha/40"
+              >
+                Wi-Fi LAN (172.22.4.70)
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTestServer('http://10.0.2.2:8000')}
+                className="rounded-lg border border-latte bg-ivory px-2.5 py-1 text-[11px] font-semibold text-espresso hover:bg-mocha/40"
+              >
+                Android Emulator (10.0.2.2)
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTestServer(null)}
+                className="rounded-lg border border-latte bg-ivory px-2.5 py-1 text-[11px] font-semibold text-taupe hover:bg-mocha/40"
+              >
+                Reset Default
+              </button>
+            </div>
+            {connCheckStatus && (
+              <p className="rounded-xl border border-latte/50 bg-ivory px-3 py-2 text-xs font-medium text-espresso">
+                {connCheckStatus}
+              </p>
+            )}
           </section>
         </div>
       </div>

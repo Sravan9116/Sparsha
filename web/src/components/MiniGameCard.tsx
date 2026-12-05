@@ -179,10 +179,12 @@ export const MiniGameCard: React.FC<MiniGameCardProps> = ({
         </div>
       )}
 
-      {/* 2. Riddles, Emoji Guess, Word Games & Trivia */}
+      {/* 2. Riddles, Emoji Guess, Word Games, Word Chain, Guess the Word & Trivia */}
       {(game.game_type === 'riddle' ||
         game.game_type === 'emoji_guess' ||
         game.game_type === 'word_game' ||
+        game.game_type === 'word_chain' ||
+        game.game_type === 'guess_the_word' ||
         game.game_type === 'trivia') && (
         <div className="space-y-3">
           {c.title && (
@@ -223,8 +225,12 @@ export const MiniGameCard: React.FC<MiniGameCardProps> = ({
             </div>
           )}
 
-          {/* Typed input for Riddles & Word Games */}
-          {(game.game_type === 'riddle' || game.game_type === 'word_game') && !revealed && (
+          {/* Typed input for Riddles, Word Games, Word Chain & Guess the Word */}
+          {(game.game_type === 'riddle' ||
+            game.game_type === 'word_game' ||
+            game.game_type === 'word_chain' ||
+            game.game_type === 'guess_the_word') &&
+            !revealed && (
             <form onSubmit={handleCheckTypedGuess} className="flex gap-2">
               <input
                 type="text"

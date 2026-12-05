@@ -19,7 +19,11 @@ class Settings(BaseSettings):
     app_name: str = "Sparsha API"
     app_version: str = "1.0.0"
     app_env: str = "development"
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origins: str = (
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost,https://localhost,capacitor://localhost,"
+        "http://172.22.4.70:5173,http://10.0.2.2:5173"
+    )
 
     # Supabase
     supabase_url: str = ""
@@ -30,7 +34,7 @@ class Settings(BaseSettings):
     # Provider-agnostic LLM configuration
     llm_provider: str = "gemini"
     llm_api_key: str = ""
-    llm_model: str = "gemini-3.5-flash-lite"
+    llm_model: str = "gemini-3.1-flash-lite"
     llm_base_url: str = ""
     llm_timeout_seconds: float = 15.0
     llm_max_retries: int = 2

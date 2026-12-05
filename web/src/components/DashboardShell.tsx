@@ -302,7 +302,7 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   };
 
   return (
-    <div className="flex min-h-screen w-full bg-ivory text-espresso">
+    <div className="flex min-h-[100dvh] w-full bg-ivory text-espresso">
       {/* Persistent Desktop Left Sidebar */}
       <aside
         className={`hidden shrink-0 border-r border-latte/40 lg:sticky lg:top-0 lg:block lg:h-screen transition-all duration-200 ${
@@ -444,7 +444,7 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-5 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-[1600px] flex-1 px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
           {children}
         </main>
       </div>

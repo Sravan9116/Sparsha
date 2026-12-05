@@ -24,8 +24,12 @@ def _summarize_game_for_prompt(game: GameRecord) -> str:
     )
 
 
-def _infer_requested_game_type(message: str) -> Optional[str]:
+def infer_requested_game_type(message: str) -> Optional[str]:
     lower = (message or "").lower()
+    if "word chain" in lower or "chain" in lower or "పదాల గొలుసు" in message:
+        return "word_chain"
+    if "guess the word" in lower or "guess word" in lower or "పదాన్ని ఊహించండి" in message:
+        return "guess_the_word"
     if "riddle" in lower or "పొడుపుకథ" in message:
         return "riddle"
     if "word" in lower or "పద" in message:
@@ -66,13 +70,18 @@ async def prepare_generation_inputs(
     fixed_style: bool = False,
     response_length: str = "short",
     suggested_task_title: Optional[str] = None,
+    preselected_game: Optional[Dict[str, object]] = None,
 ) -> Tuple[str, List[Dict[str, str]], Optional[Dict[str, object]], int]:
     mode: ModeType = selection.mode
-    game_payload: Optional[Dict[str, object]] = None
-    game_context: Optional[str] = None
+    game_payload: Optional[Dict[str, object]] = preselected_game
+    game_context: Optional[str] = (
+        json.dumps(preselected_game, ensure_ascii=False)
+        if preselected_game is not None
+        else None
+    )
 
-    if not fixed_style and mode in ("PLAYFUL", "ENGAGEMENT"):
-        requested_type = _infer_requested_game_type(message)
+    if not fixed_style and mode in ("PLAYFUL", "ENGAGEMENT") and game_payload is None:
+        requested_type = infer_requested_game_type(message)
         if mode == "PLAYFUL" and requested_type is None:
             requested_type = "joke"
         elif mode == "ENGAGEMENT" and requested_type is None:
@@ -113,7 +122,7 @@ async def prepare_generation_inputs(
 
     llm_messages: List[Dict[str, str]] = [
         {"role": m.role, "content": m.content}
-        for m in recent_messages[-16:]
+        for m in recent_messages[-12:]
         if m.role in ("user", "assistant")
     ]
     llm_messages.append({"role": "user", "content": message})
@@ -143,6 +152,7 @@ async def generate_and_validate_reply(
     fixed_style: bool = False,
     response_length: str = "short",
     suggested_task_title: Optional[str] = None,
+    preselected_game: Optional[Dict[str, object]] = None,
 ) -> Tuple[str, Optional[Dict[str, object]]]:
     """Generate a real contextual reply via the configured LLM provider and validate guardrails.
 
@@ -165,6 +175,7 @@ async def generate_and_validate_reply(
         fixed_style=fixed_style,
         response_length=response_length,
         suggested_task_title=suggested_task_title,
+        preselected_game=preselected_game,
     )
 
     # Attempt 1

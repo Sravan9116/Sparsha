@@ -114,9 +114,9 @@ COMMAND_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         "engagement",
         re.compile(
             r"("
-            r"\b(let'?s\s+play|play\s+a\s+game|play\s+something|play\s+a\s+riddle|want\s+to\s+play\s+a?\s*(riddle|game|puzzle|quiz|trivia|word\s*game|memory))\b|"
-            r"\bgive\s+me\s+a\s+(riddle|puzzle|game|quiz|trivia|word\s*game|memory\s*challenge)\b|"
-            r"\b(would\s+you\s+rather|emoji\s+guess|word\s+game|word\s+association|memory\s+challenge|quick\s+quiz|trivia)\b|"
+            r"\b(let'?s\s+play(\s+something|\s+a\s+game)?|play\s+something|play\s+a\s+riddle|play\s+word\s*chain|want\s+to\s+play(\s+a)?\s*(riddle|game|puzzle|quiz|trivia|word\s*game|word\s*chain|guess\s+the\s+word|memory)?)\b|"
+            r"\bgive\s+me\s+a\s+(riddle|puzzle|game|quiz|trivia|word\s*game|word\s*chain|guess\s+the\s+word|memory\s*challenge)\b|"
+            r"\b(would\s+you\s+rather|emoji\s+guess|word\s+game|word\s+association|word\s+chain|guess\s+the\s+word|memory\s+challenge|quick\s+quiz|trivia)\b|"
             r"ఆట\s*ఆడుదాం|"
             r"గేమ్\s*ఆడుదాం|"
             r"పొడుపుకథ|"
@@ -181,6 +181,15 @@ CARRYOVER_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+DISTRACTION_OFFER_PATTERN = re.compile(
+    r"("
+    r"\b(i'?m|feeling|am\s+so|so)\s+bored\b|"
+    r"\bdon'?t\s+want\s+to\s+think\s+about\s+(my\s+)?(problem|problems|stress|worries|it)\b|"
+    r"బోర్\s*కొడుతోంది"
+    r")",
+    re.IGNORECASE,
+)
+
 
 def detect_explicit_command(message: str) -> Optional[str]:
     """Detect explicit user control commands in English, Telugu, or Tenglish."""
@@ -209,19 +218,25 @@ def _user_accepted_game_offer(
     )
     if not last_assistant:
         return False
+    last_text = last_assistant.content or ""
+    if "paused the game" in last_text.lower() or "score:" in last_text.lower():
+        return False
     offered = bool(
         re.search(
-            r"(distraction|play|game|riddle|quiz|ఆట|పొడుపుకథ|సరదాగా)",
-            last_assistant.content or "",
+            r"(want\s+(to\s+try|a\s+little|to\s+play)|would\s+you\s+like\s+(a\s+light\s+distraction|to\s+play)|shall\s+we\s+play|ready\s+for\s+a\s+(riddle|game)|ఆడుదామా|కావాలా)",
+            last_text,
             re.IGNORECASE,
         )
     )
     if not offered:
         return False
+    cleaned = (message or "").strip()
+    if len(cleaned.split()) > 6:
+        return False
     accepted = bool(
         re.search(
             r"\b(yes|yeah|yep|sure|ok|okay|let'?s\s+do\s+it|why\s+not|go\s+ahead)\b|(అవును|సరే|ఆడుదాం)",
-            message or "",
+            cleaned,
             re.IGNORECASE,
         )
     )
@@ -375,9 +390,10 @@ def select_mode(
             explicit_command="playful",
         )
 
-    # 3. Inferred QUIET (wants_space)
+    # 3. Inferred QUIET (wants_space) — do not misclassify distraction requests ("don't want to think about my problem") as QUIET
     pref: InteractionPref = interpretation.interaction_preference
-    if pref == "wants_space":
+    wants_distraction_cue = bool(DISTRACTION_OFFER_PATTERN.search(message or ""))
+    if pref == "wants_space" and not wants_distraction_cue:
         return ModeSelectionResult(
             mode="QUIET",
             interaction_preference="wants_space",
@@ -408,7 +424,7 @@ def select_mode(
         )
 
     # 6. Inferred ENGAGEMENT / PLAYFUL — ask permission gently instead of auto-launching unsolicited games
-    if interpretation.wants_engagement or interpretation.suggested_mode == "ENGAGEMENT":
+    if wants_distraction_cue or interpretation.wants_engagement or interpretation.suggested_mode == "ENGAGEMENT":
         if not prior_humor_rejected and humor_enabled_in_profile and games_enabled_in_profile:
             return ModeSelectionResult(
                 mode="NORMAL",

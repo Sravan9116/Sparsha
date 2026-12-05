@@ -178,11 +178,23 @@ function mergeTranscriptParts(base: string, addition: string): string {
   const cleanAdd = addition.trim();
   if (!cleanBase) return cleanAdd;
   if (!cleanAdd) return cleanBase;
-  // Avoid duplicating an identical trailing phrase on mobile/WebView recognition quirks
   if (cleanAdd.length >= 4 && cleanBase.toLowerCase().endsWith(cleanAdd.toLowerCase())) {
     return cleanBase;
   }
   return `${cleanBase} ${cleanAdd}`.replace(/\s+/g, ' ').trim();
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error('Failed reading recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 export function useSpeech(options: UseSpeechOptions) {
@@ -206,8 +218,16 @@ export function useSpeech(options: UseSpeechOptions) {
   const [speechError, setSpeechError] = useState<string | null>(null);
   const [ttsNotice, setTtsNotice] = useState<string | null>(null);
   const [interimTranscript, setInterimTranscript] = useState<string>('');
+  const [usingRecorderFallback, setUsingRecorderFallback] = useState<boolean>(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recorderStreamRef = useRef<MediaStream | null>(null);
+  const recorderChunksRef = useRef<Blob[]>([]);
+  const recorderIntervalRef = useRef<number | null>(null);
+  const recorderAudioCtxRef = useRef<AudioContext | null>(null);
+  const recorderAutoSendRef = useRef<boolean>(false);
+  const useRecorderFallbackRef = useRef<boolean>(false);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeBlobUrlRef = useRef<string | null>(null);
   const abortControllersRef = useRef<Set<AbortController>>(new Set());
@@ -232,6 +252,8 @@ export function useSpeech(options: UseSpeechOptions) {
   const continuousModeRef = useRef(continuousMode);
   const silenceTimeoutMsRef = useRef(silenceTimeoutMs);
   const languageRef = useRef(language);
+  const languageModeRef = useRef<LanguageMode>(languageMode);
+  const accessTokenRef = useRef<string | null>(accessToken);
   const voiceStateRef = useRef<VoiceState>(voiceState);
 
   useEffect(() => {
@@ -255,6 +277,14 @@ export function useSpeech(options: UseSpeechOptions) {
   }, [language]);
 
   useEffect(() => {
+    languageModeRef.current = languageMode;
+  }, [languageMode]);
+
+  useEffect(() => {
+    accessTokenRef.current = accessToken;
+  }, [accessToken]);
+
+  useEffect(() => {
     voiceStateRef.current = voiceState;
   }, [voiceState]);
 
@@ -275,8 +305,13 @@ export function useSpeech(options: UseSpeechOptions) {
     /Android/i.test(navigator.userAgent) &&
     /; wv\)/i.test(navigator.userAgent);
 
-  const recognitionSupported = Boolean(RecognitionCtor);
-  const continuousSupported = recognitionSupported && !isAndroidWebView;
+  const recorderFallbackAvailable =
+    typeof window !== 'undefined' &&
+    typeof MediaRecorder !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
+
+  const recognitionSupported = Boolean(RecognitionCtor) || recorderFallbackAvailable;
+  const continuousSupported = Boolean(RecognitionCtor) && !isAndroidWebView && !usingRecorderFallback;
   const synthesisSupported = true;
 
   const clearTimers = useCallback(() => {
@@ -287,6 +322,21 @@ export function useSpeech(options: UseSpeechOptions) {
     if (silenceTimerRef.current !== null) {
       window.clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
+    }
+  }, []);
+
+  const stopRecorderStream = useCallback(() => {
+    if (recorderIntervalRef.current !== null) {
+      window.clearInterval(recorderIntervalRef.current);
+      recorderIntervalRef.current = null;
+    }
+    if (recorderAudioCtxRef.current) {
+      void recorderAudioCtxRef.current.close().catch(() => {});
+      recorderAudioCtxRef.current = null;
+    }
+    if (recorderStreamRef.current) {
+      recorderStreamRef.current.getTracks().forEach((t) => t.stop());
+      recorderStreamRef.current = null;
     }
   }, []);
 
@@ -304,7 +354,18 @@ export function useSpeech(options: UseSpeechOptions) {
         // ignore cleanup error
       }
     }
-  }, []);
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      try {
+        recorderRef.current.onstop = null;
+        recorderRef.current.stop();
+      } catch {
+        // ignore recorder cleanup error
+      }
+    }
+    recorderRef.current = null;
+    recorderChunksRef.current = [];
+    stopRecorderStream();
+  }, [stopRecorderStream]);
 
   const commitSessionIntoAccumulated = useCallback(() => {
     if (sessionFinalTextRef.current.trim()) {
@@ -382,9 +443,9 @@ export function useSpeech(options: UseSpeechOptions) {
     }, timeout);
   }, [clearTimers, resetTranscriptBuffers, stopRecognitionInstance]);
 
-  const startRecognitionInternal = useCallback(
-    (preserveBuffers = true) => {
-      if (!RecognitionCtor) {
+  const startRecorderFallback = useCallback(
+    async (preserveBuffers = true) => {
+      if (!recorderFallbackAvailable) {
         userIntentListeningRef.current = false;
         setVoiceState('IDLE');
         setSpeechError(
@@ -392,6 +453,159 @@ export function useSpeech(options: UseSpeechOptions) {
             ? 'ఈ బ్రౌజర్‌లో వాయిస్ గుర్తింపు అందుబాటులో లేదు — టెక్స్ట్ ఇన్‌పుట్ ఉపయోగించండి.'
             : 'Speech recognition is unavailable in this browser. Text input works right below.'
         );
+        return;
+      }
+      setUsingRecorderFallback(true);
+      if (!preserveBuffers) {
+        resetTranscriptBuffers();
+      }
+      if (stopRequestedRef.current) {
+        setVoiceState('IDLE');
+        return;
+      }
+      stopRecognitionInstance();
+      setVoiceState('REQUESTING_PERMISSION');
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (stopRequestedRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          setVoiceState('IDLE');
+          return;
+        }
+        recorderStreamRef.current = stream;
+        recorderChunksRef.current = [];
+        recorderAutoSendRef.current = false;
+
+        const mimeCandidate = MediaRecorder.isTypeSupported?.('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : MediaRecorder.isTypeSupported?.('audio/webm')
+            ? 'audio/webm'
+            : 'audio/mp4';
+
+        const rec = new MediaRecorder(stream, { mimeType: mimeCandidate });
+        recorderRef.current = rec;
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            recorderChunksRef.current.push(ev.data);
+          }
+        };
+
+        rec.onstop = async () => {
+          const autoSend = recorderAutoSendRef.current;
+          const chunks = [...recorderChunksRef.current];
+          recorderChunksRef.current = [];
+          recorderRef.current = null;
+          stopRecorderStream();
+
+          const mime = (chunks[0]?.type || mimeCandidate).split(';')[0];
+          const audioBlob = new Blob(chunks, { type: mime });
+          if (audioBlob.size < 800) {
+            setVoiceState('IDLE');
+            return;
+          }
+
+          setVoiceState('PROCESSING_SPEECH');
+          try {
+            const b64 = await blobToBase64(audioBlob);
+            const res = await sparshaApi.transcribeSpeech(accessTokenRef.current, {
+              audio_base64: b64,
+              mime_type: mime,
+              language: languageModeRef.current,
+            });
+            const text = (res.transcript || '').trim();
+            if (!text) {
+              setVoiceState('IDLE');
+              return;
+            }
+            const merged = mergeTranscriptParts(committedTextRef.current, text);
+            committedTextRef.current = merged;
+            onTranscriptChangeRef.current?.(merged);
+            if (autoSend && onSilenceAutoSendRef.current) {
+              userIntentListeningRef.current = false;
+              resumeAfterTtsRef.current = continuousModeRef.current;
+              resetTranscriptBuffers();
+              onSilenceAutoSendRef.current(merged);
+            } else {
+              setVoiceState('IDLE');
+            }
+          } catch (err) {
+            setVoiceState('IDLE');
+            setSpeechError(
+              err instanceof Error
+                ? err.message
+                : 'Audio transcription failed. Your text composer works right below.'
+            );
+          }
+        };
+
+        try {
+          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          const ctx = new AudioCtx();
+          recorderAudioCtxRef.current = ctx;
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 512;
+          src.connect(analyser);
+          const buf = new Uint8Array(analyser.fftSize);
+          let heardVoice = false;
+          let silentSince = Date.now();
+          const startedAt = Date.now();
+
+          recorderIntervalRef.current = window.setInterval(() => {
+            if (!recorderRef.current || recorderRef.current.state !== 'recording') return;
+            analyser.getByteTimeDomainData(buf);
+            let sum = 0;
+            for (let i = 0; i < buf.length; i += 1) {
+              const v = (buf[i] - 128) / 128;
+              sum += v * v;
+            }
+            const rms = Math.sqrt(sum / buf.length);
+            const now = Date.now();
+            if (rms > 0.028) {
+              heardVoice = true;
+              silentSince = now;
+              setVoiceState('TRANSCRIBING');
+            } else {
+              const pauseMs = silenceTimeoutMsRef.current;
+              if (
+                heardVoice &&
+                pauseMs > 0 &&
+                continuousModeRef.current &&
+                now - startedAt > 900 &&
+                now - silentSince >= pauseMs
+              ) {
+                recorderAutoSendRef.current = true;
+                recorderRef.current.stop();
+              }
+            }
+          }, 150);
+        } catch {
+          // If AudioContext metering is blocked, manual Stop cleanly finalizes audio
+        }
+
+        rec.start(250);
+        setVoiceState('LISTENING');
+      } catch (err) {
+        stopRecorderStream();
+        userIntentListeningRef.current = false;
+        resumeAfterTtsRef.current = false;
+        setVoiceState('IDLE');
+        setSpeechError(
+          err instanceof DOMException && err.name === 'NotFoundError'
+            ? 'No microphone device found. Text chat is ready below.'
+            : 'Microphone permission denied. Please allow mic access or type below.'
+        );
+      }
+    },
+    [recorderFallbackAvailable, resetTranscriptBuffers, stopRecognitionInstance, stopRecorderStream]
+  );
+
+  const startRecognitionInternal = useCallback(
+    (preserveBuffers = true) => {
+      if (useRecorderFallbackRef.current || !RecognitionCtor) {
+        useRecorderFallbackRef.current = true;
+        void startRecorderFallback(preserveBuffers);
         return;
       }
 
@@ -457,6 +671,13 @@ export function useSpeech(options: UseSpeechOptions) {
 
         rec.onerror = (event) => {
           const code = event.error;
+          if (code === 'service-not-allowed' && recorderFallbackAvailable) {
+            useRecorderFallbackRef.current = true;
+            setUsingRecorderFallback(true);
+            stopRecognitionInstance();
+            void startRecorderFallback(true);
+            return;
+          }
           if (code === 'not-allowed' || code === 'service-not-allowed') {
             userIntentListeningRef.current = false;
             resumeAfterTtsRef.current = false;
@@ -508,6 +729,13 @@ export function useSpeech(options: UseSpeechOptions) {
           }
 
           if (quickRestartFailuresRef.current >= 5) {
+            if (isAndroidWebView && recorderFallbackAvailable && !useRecorderFallbackRef.current) {
+              useRecorderFallbackRef.current = true;
+              setUsingRecorderFallback(true);
+              clearTimers();
+              startRecognitionRef.current?.(true);
+              return;
+            }
             userIntentListeningRef.current = false;
             resumeAfterTtsRef.current = false;
             clearTimers();
@@ -539,8 +767,10 @@ export function useSpeech(options: UseSpeechOptions) {
       clearTimers,
       commitSessionIntoAccumulated,
       isAndroidWebView,
+      recorderFallbackAvailable,
       resetTranscriptBuffers,
       scheduleSilenceCommit,
+      startRecorderFallback,
       stopRecognitionInstance,
     ]
   );
@@ -943,7 +1173,7 @@ export function useSpeech(options: UseSpeechOptions) {
 
   const startListening = useCallback(
     async (seedDraftText = '') => {
-      if (!RecognitionCtor) {
+      if (!RecognitionCtor && !recorderFallbackAvailable) {
         setSpeechError(
           languageRef.current === 'te'
             ? 'ఈ బ్రౌజర్‌లో వాయిస్ గుర్తింపు అందుబాటులో లేదు — దయచేసి టైప్ చేయండి.'
@@ -963,6 +1193,14 @@ export function useSpeech(options: UseSpeechOptions) {
       sessionFinalTextRef.current = '';
       interimTextRef.current = '';
       quickRestartFailuresRef.current = 0;
+
+      if (useRecorderFallbackRef.current || !RecognitionCtor) {
+        useRecorderFallbackRef.current = true;
+        setUsingRecorderFallback(true);
+        userIntentListeningRef.current = true;
+        void startRecorderFallback(true);
+        return;
+      }
 
       // Explicit microphone permission probe so denial surfaces cleanly BEFORE starting SpeechRecognition
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
@@ -994,7 +1232,7 @@ export function useSpeech(options: UseSpeechOptions) {
       userIntentListeningRef.current = true;
       startRecognitionInternal(true);
     },
-    [RecognitionCtor, clearTimers, startRecognitionInternal, stopSpeaking]
+    [RecognitionCtor, clearTimers, recorderFallbackAvailable, startRecognitionInternal, startRecorderFallback, stopSpeaking]
   );
 
   const stopListening = useCallback(() => {
@@ -1002,6 +1240,15 @@ export function useSpeech(options: UseSpeechOptions) {
     userIntentListeningRef.current = false;
     resumeAfterTtsRef.current = false;
     clearTimers();
+    if (recorderRef.current && recorderRef.current.state === 'recording') {
+      recorderAutoSendRef.current = false;
+      try {
+        recorderRef.current.stop();
+        return;
+      } catch {
+        // fallback to immediate cleanup
+      }
+    }
     commitSessionIntoAccumulated();
     stopRecognitionInstance();
     setInterimTranscript('');

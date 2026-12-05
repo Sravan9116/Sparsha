@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from fastapi import APIRouter, Body, Depends, HTTPException, status
 
 from app.api.deps import AuthenticatedUser, get_repository, verify_supabase_jwt
@@ -15,6 +16,7 @@ from app.api.schemas import (
     UpdatePreferenceRequest,
 )
 from app.db.repositories import Repository
+from app.games.session_engine import game_session_manager
 
 router = APIRouter(tags=["session"])
 
@@ -41,27 +43,29 @@ async def list_my_sessions(
 ) -> SessionListResponse:
     sessions = await repo.list_sessions(
         user_id=user.user_id,
-        limit=20,
+        limit=10,
         access_token=user.access_token,
     )
-    summaries: list[SessionSummaryItem] = []
-    for s in sessions:
-        state = await repo.get_session_state(
-            session_id=s.id, user_id=user.user_id, access_token=user.access_token
-        )
-        recent = await repo.get_recent_messages(
-            session_id=s.id, user_id=user.user_id, limit=5, access_token=user.access_token
+
+    async def _summarize(s):
+        state, recent = await asyncio.gather(
+            repo.get_session_state(
+                session_id=s.id, user_id=user.user_id, access_token=user.access_token
+            ),
+            repo.get_recent_messages(
+                session_id=s.id, user_id=user.user_id, limit=5, access_token=user.access_token
+            ),
         )
         user_msg = next((m.content for m in recent if m.role == "user"), None)
         preview = (user_msg or (recent[-1].content if recent else "New conversation"))[:90]
-        summaries.append(
-            SessionSummaryItem(
-                session_id=s.id,
-                current_mode=state.current_mode if state else "LISTENING",
-                preview=preview,
-                created_at=s.created_at,
-            )
+        return SessionSummaryItem(
+            session_id=s.id,
+            current_mode=state.current_mode if state else "LISTENING",
+            preview=preview,
+            created_at=s.created_at,
         )
+
+    summaries = list(await asyncio.gather(*(_summarize(s) for s in sessions)))
     return SessionListResponse(sessions=summaries)
 
 
@@ -115,14 +119,16 @@ async def get_session_messages(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Session not found.",
         )
-    state = await repo.get_session_state(
-        session_id=session_id, user_id=user.user_id, access_token=user.access_token
-    )
-    msgs = await repo.get_recent_messages(
-        session_id=session_id,
-        user_id=user.user_id,
-        limit=50,
-        access_token=user.access_token,
+    state, msgs = await asyncio.gather(
+        repo.get_session_state(
+            session_id=session_id, user_id=user.user_id, access_token=user.access_token
+        ),
+        repo.get_recent_messages(
+            session_id=session_id,
+            user_id=user.user_id,
+            limit=50,
+            access_token=user.access_token,
+        ),
     )
     return SessionHistoryResponse(
         session_id=session_id,
@@ -156,6 +162,7 @@ async def delete_session(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Session not found.",
         )
+    game_session_manager.clear_session(session_id)
     return DeleteResponse(deleted=True, detail=f"Session {session_id} deleted.")
 
 

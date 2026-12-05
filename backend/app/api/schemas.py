@@ -91,6 +91,69 @@ class GamePayload(BaseModel):
     content: Dict[str, Any]
 
 
+class ResponseTimings(BaseModel):
+    db_read_ms: int = 0
+    nlu_safety_ms: int = 0
+    llm_ttfb_ms: int = 0
+    llm_generate_ms: int = 0
+    db_write_ms: int = 0
+    total_ms: int = 0
+
+
+class ActiveGameStatePayload(BaseModel):
+    game_id: str
+    session_id: str
+    game_type: str
+    title: str
+    current_question: str
+    options: List[str] = Field(default_factory=list)
+    hint: Optional[str] = None
+    hint_revealed: bool = False
+    revealed: bool = False
+    expected_answer_revealed: Optional[str] = None
+    explanation: Optional[str] = None
+    score: int = 0
+    attempts: int = 0
+    difficulty: Literal["easy", "medium"] = "easy"
+    progress_current: int = 1
+    progress_total: int = 3
+    status: Literal["active", "completed", "exited"] = "active"
+    used_words: List[str] = Field(default_factory=list)
+    last_feedback: Optional[str] = None
+    game: Optional[GamePayload] = None
+
+
+class GameStartRequest(BaseModel):
+    game_type: Optional[
+        Literal[
+            "would_you_rather",
+            "emoji_guess",
+            "riddle",
+            "joke",
+            "word_game",
+            "word_chain",
+            "guess_the_word",
+            "memory_challenge",
+            "trivia",
+            "quick_quiz",
+        ]
+    ] = None
+    language: Literal["en", "te"] = "en"
+    difficulty: Literal["easy", "medium"] = "easy"
+
+
+class GameActionRequest(BaseModel):
+    action: Literal["answer", "hint", "next", "restart", "exit", "reveal"]
+    answer: Optional[str] = Field(default=None, max_length=300)
+    language: Literal["en", "te"] = "en"
+
+
+class GameActionResponse(BaseModel):
+    reply: str
+    mode: str
+    active_game: ActiveGameStatePayload
+
+
 class WellnessTaskPayload(BaseModel):
     id: str
     category: str
@@ -113,11 +176,13 @@ class ChatResponse(BaseModel):
     language_used: str = "en"
     response_length: str = "short"
     game: Optional[GamePayload] = None
+    active_game: Optional[ActiveGameStatePayload] = None
     suggested_task: Optional[WellnessTaskPayload] = None
     safety_level: Literal["none", "moderate", "high"]
     show_help_card: bool
     crisis_resources: List[CrisisResourceItem] = Field(default_factory=list)
     stop_voice: bool = False
+    timings: Optional[ResponseTimings] = None
 
 
 class ProfileResponse(BaseModel):
@@ -244,7 +309,7 @@ class HealthResponse(BaseModel):
     version: str
     fixed_style: bool
     llm_provider: str
-    llm_model: str = "gemini-3.5-flash-lite"
+    llm_model: str = "gemini-3.1-flash-lite"
     llm_configured: bool
     llm_config_error: Optional[str] = None
     tts_provider: str = "edge"

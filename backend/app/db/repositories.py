@@ -187,6 +187,26 @@ class Repository(Protocol):
         access_token: Optional[str] = None,
     ) -> MessageRecord: ...
 
+    async def get_turn_context(
+        self,
+        user_id: str,
+        session_id: str,
+        recent_limit: int = 8,
+        access_token: Optional[str] = None,
+    ) -> tuple[ProfileRecord, SessionStateRecord, List[MessageRecord]]: ...
+
+    async def save_turn_atomic(
+        self,
+        session_id: str,
+        user_id: str,
+        user_message: str,
+        assistant_reply: str,
+        mode: str,
+        interaction_preference: str,
+        humor_rejected: bool,
+        access_token: Optional[str] = None,
+    ) -> None: ...
+
     async def list_approved_games(
         self,
         game_type: Optional[str] = None,
@@ -437,6 +457,56 @@ class InMemoryRepository:
         )
         self.messages.setdefault(session_id, []).append(msg)
         return msg
+
+    async def get_turn_context(
+        self,
+        user_id: str,
+        session_id: str,
+        recent_limit: int = 8,
+        access_token: Optional[str] = None,
+    ) -> tuple[ProfileRecord, SessionStateRecord, List[MessageRecord]]:
+        profile = await self.get_profile(user_id, access_token=access_token)
+        state = await self.get_session_state(session_id, user_id, access_token=access_token)
+        if state is None:
+            state = SessionStateRecord(session_id=session_id)
+        msgs = await self.get_recent_messages(
+            session_id, user_id, limit=recent_limit, access_token=access_token
+        )
+        return profile, state, msgs
+
+    async def save_turn_atomic(
+        self,
+        session_id: str,
+        user_id: str,
+        user_message: str,
+        assistant_reply: str,
+        mode: str,
+        interaction_preference: str,
+        humor_rejected: bool,
+        access_token: Optional[str] = None,
+    ) -> None:
+        await self.add_message(
+            session_id=session_id,
+            role="user",
+            content=user_message,
+            mode=mode,
+            access_token=access_token,
+        )
+        await self.add_message(
+            session_id=session_id,
+            role="assistant",
+            content=assistant_reply,
+            mode=mode,
+            access_token=access_token,
+        )
+        await self.update_session_state(
+            session_id=session_id,
+            user_id=user_id,
+            current_mode=mode,
+            interaction_preference=interaction_preference,
+            humor_rejected=humor_rejected,
+            access_token=access_token,
+        )
 
     async def list_approved_games(
         self,

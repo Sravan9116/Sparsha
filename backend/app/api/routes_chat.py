@@ -13,7 +13,12 @@ from app.api.deps import (
     get_repository,
     verify_supabase_jwt,
 )
-from app.api.schemas import ChatRequest, ChatResponse
+from app.api.schemas import (
+    ActiveGameStatePayload,
+    ChatRequest,
+    ChatResponse,
+    ResponseTimings,
+)
 from app.config.logging_config import logger
 from app.config.settings import Settings, get_settings
 from app.db.repositories import Repository
@@ -29,11 +34,13 @@ def _output_to_response(output) -> ChatResponse:
         language_used=output.language_used,
         response_length=output.response_length,
         game=output.game,  # type: ignore[arg-type]
+        active_game=ActiveGameStatePayload(**output.active_game) if getattr(output, "active_game", None) else None,
         suggested_task=output.suggested_task,  # type: ignore[arg-type]
         safety_level=output.safety_level,  # type: ignore[arg-type]
         show_help_card=output.show_help_card,
         crisis_resources=output.crisis_resources,  # type: ignore[arg-type]
         stop_voice=output.stop_voice,
+        timings=ResponseTimings(**output.timings) if getattr(output, "timings", None) else None,
     )
 
 
@@ -144,7 +151,9 @@ async def chat_turn_stream(
                 access_token=user.access_token,
             ):
                 ev = item["event"]
-                if ev == "delta":
+                if ev == "status":
+                    yield _format_sse("status", {"stage": item["stage"]})
+                elif ev == "delta":
                     yield _format_sse("delta", {"text": item["text"]})
                 elif ev == "replace":
                     yield _format_sse("replace", {"text": item["text"]})

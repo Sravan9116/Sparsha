@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  Gamepad2,
   History,
   Mic,
   Plus,
@@ -14,6 +16,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { getApiBaseUrl } from '../api/client';
+import { ActiveGameBanner } from '../components/ActiveGameBanner';
 import { ChatBubble } from '../components/ChatBubble';
 import { GlowingOrb } from '../components/GlowingOrb';
 import { ModePill } from '../components/ModePill';
@@ -25,12 +29,22 @@ import {
   type VoiceState,
 } from '../speech/useSpeech';
 import type {
+  ActiveGameState,
   ChatMessage,
   CrisisResource,
+  GameType,
   Language,
   ModeType,
   SessionSummaryItem,
 } from '../types/api';
+
+export type ChatLifecycleStage =
+  | 'idle'
+  | 'sending'
+  | 'understanding'
+  | 'generating'
+  | 'completed'
+  | 'failed';
 
 interface ConversationScreenProps {
   language: Language;
@@ -54,6 +68,10 @@ interface ConversationScreenProps {
   recognitionSupported: boolean;
   speechError: string | null;
   sending: boolean;
+  chatStage: ChatLifecycleStage;
+  lastLatencyMs: number | null;
+  activeGame: ActiveGameState | null;
+  gameBusy: boolean;
   errorBanner: string | null;
   errorCode: string | null;
   canRetry: boolean;
@@ -77,6 +95,11 @@ interface ConversationScreenProps {
   onResumeSession: (sid: string) => void;
   onDeleteSessionById: (sid: string) => Promise<void>;
   onOpenGames: () => void;
+  onStartInChatGame: (gameType?: GameType) => void;
+  onGameAction: (
+    action: 'answer' | 'hint' | 'next' | 'restart' | 'exit' | 'reveal',
+    answer?: string
+  ) => void;
   onOpenSuggestedTask: (taskId: string) => void;
 }
 
@@ -102,6 +125,10 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   recognitionSupported,
   speechError,
   sending,
+  chatStage,
+  lastLatencyMs,
+  activeGame,
+  gameBusy,
   errorBanner,
   errorCode,
   canRetry,
@@ -125,6 +152,8 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
   onResumeSession,
   onDeleteSessionById,
   onOpenGames,
+  onStartInChatGame,
+  onGameAction,
   onOpenSuggestedTask,
 }) => {
   const t = UI_STRINGS[language];
@@ -134,7 +163,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending, showHelpCard]);
+  }, [messages, sending, showHelpCard, activeGame?.current_question, activeGame?.last_feedback]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -226,7 +255,7 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
 
       {/* Main Conversation Workspace */}
       <section className="flex min-w-0 flex-col lg:col-span-8 xl:col-span-9">
-        <div className="surface-card flex h-[calc(100vh-8.5rem)] min-h-[520px] flex-col rounded-2xl p-4 sm:p-5">
+        <div className="surface-card flex h-[calc(100dvh-5.25rem)] min-h-[300px] flex-col rounded-2xl p-3 sm:p-5 lg:h-[calc(100dvh-7.5rem)]">
           {/* Compact Thread Controls */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-latte/35 pb-3">
             <div className="flex items-center gap-2">
@@ -338,6 +367,28 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                 )}
               </button>
 
+              {humorEnabled && !isHighSafety && (!activeGame || activeGame.status !== 'active') && (
+                <button
+                  type="button"
+                  onClick={() => onStartInChatGame('riddle')}
+                  title="Start a quick interactive mini-game right inside chat"
+                  className="inline-flex items-center gap-1 rounded-xl border border-latte/55 bg-ivory px-2.5 py-1.5 text-[11px] font-semibold text-burgundy hover:bg-mocha/40"
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Play Game</span>
+                </button>
+              )}
+
+              {lastLatencyMs !== null && !sending && (
+                <span
+                  title="Last response latency"
+                  className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-ivory px-2 py-1 text-[10px] font-medium text-taupe border border-latte/40"
+                >
+                  <Activity className="h-3 w-3 text-sage" />
+                  {(lastLatencyMs / 1000).toFixed(1)}s
+                </span>
+              )}
+
               <button
                 type="button"
                 onClick={onNewConversation}
@@ -385,6 +436,12 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
                     Update <code className="rounded bg-white/80 px-1 py-0.5 font-mono">LLM_API_KEY</code> in{' '}
                     <code className="rounded bg-white/80 px-1 py-0.5 font-mono">backend/.env</code>, restart the
                     FastAPI server, then tap Retry.
+                  </p>
+                )}
+                {errorCode === 'network_error' && (
+                  <p className="text-[11px] text-espresso/80">
+                    Target API: <code className="rounded bg-white/80 px-1 py-0.5 font-mono">{getApiBaseUrl()}</code>.
+                    Check Wi-Fi/LAN or adjust Server URL in Settings.
                   </p>
                 )}
               </div>
@@ -435,11 +492,24 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
               />
             ))}
 
+            {activeGame && activeGame.status !== 'exited' && !isHighSafety && (
+              <ActiveGameBanner
+                activeGame={activeGame}
+                language={language}
+                busy={gameBusy}
+                onAction={onGameAction}
+              />
+            )}
+
             {sending && (
               <div className="flex items-center gap-2.5">
                 <GlowingOrb size="xs" />
-                <div className="surface-cream rounded-2xl rounded-tl-md px-4 py-2.5 text-xs font-medium text-espresso/80">
-                  Thinking…
+                <div className="surface-cream rounded-2xl rounded-tl-md px-4 py-2.5 text-xs font-medium text-espresso/85">
+                  {chatStage === 'understanding'
+                    ? 'Understanding context…'
+                    : chatStage === 'generating'
+                      ? 'Generating response…'
+                      : 'Sending…'}
                 </div>
               </div>
             )}
@@ -518,6 +588,11 @@ export const ConversationScreen: React.FC<ConversationScreenProps> = ({
             <textarea
               rows={1}
               value={draftText}
+              onFocus={() => {
+                window.setTimeout(() => {
+                  bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+                }, 180);
+              }}
               onChange={(e) => onDraftChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {

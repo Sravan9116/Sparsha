@@ -55,6 +55,7 @@ class InterpretationResult:
     is_factual_question: bool = False
     wants_engagement: bool = False
     requires_safety_review: bool = False
+    safety_level: str = "none"
 
 
 @dataclass
@@ -91,3 +92,5 @@ class EngineTurnOutput:
     language_used: str = "en"
     response_length: str = "short"
     suggested_task: Optional[Dict[str, object]] = None
+    active_game: Optional[Dict[str, object]] = None
+    timings: Optional[Dict[str, int]] = None

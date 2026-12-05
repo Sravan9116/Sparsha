@@ -71,36 +71,16 @@ def test_all_ten_conversational_cases_and_context_window(repo, test_settings) ->
     """Covers Section 11 test cases 1–10 in a realistic multi-turn session."""
     llm = FakeLLMProvider(
         json_responses=[
-            # 1. "Hi"
-            {"safety_level": "none"},
-            {"intent": "greeting", "expressed_emotion": "neutral", "interaction_preference": "none", "suggested_mode": "NORMAL", "humor_allowed": False, "advice_allowed": False, "is_factual_question": False},
-            # 2. "How are you?"
-            {"safety_level": "none"},
-            {"intent": "casual_chat", "expressed_emotion": "neutral", "interaction_preference": "none", "suggested_mode": "NORMAL", "humor_allowed": False, "advice_allowed": False, "is_factual_question": False},
-            # 3. "I'm feeling sad."
-            {"safety_level": "none"},
-            {"intent": "share_distress", "expressed_emotion": "sad", "interaction_preference": "none", "suggested_mode": "COMFORT", "humor_allowed": False, "advice_allowed": False},
-            # 4. "My project review went badly."
-            {"safety_level": "none"},
-            {"intent": "share_distress", "expressed_emotion": "disappointed", "interaction_preference": "none", "suggested_mode": "COMFORT", "humor_allowed": False, "advice_allowed": False},
-            # 5. "I don't want advice."
-            {"safety_level": "none"},
-            {"intent": "vent", "expressed_emotion": "frustrated", "interaction_preference": "wants_to_vent", "suggested_mode": "LISTENING", "humor_allowed": False, "advice_allowed": False},
-            # 6. "Tell me a joke."
-            {"safety_level": "none"},
-            {"intent": "ask_for_joke", "expressed_emotion": "open", "interaction_preference": "welcomes_humor", "suggested_mode": "PLAYFUL", "humor_allowed": True, "advice_allowed": False},
-            # 7. "Explain machine learning."
-            {"safety_level": "none"},
-            {"intent": "factual_qa", "expressed_emotion": "curious", "interaction_preference": "none", "suggested_mode": "GUIDANCE", "humor_allowed": False, "advice_allowed": True, "is_factual_question": True},
-            # 8. "What did I tell you earlier?"
-            {"safety_level": "none"},
-            {"intent": "follow_up", "expressed_emotion": "curious", "interaction_preference": "none", "suggested_mode": "NORMAL", "humor_allowed": False, "advice_allowed": False},
-            # 9. "I want to play a riddle."
-            {"safety_level": "none"},
-            {"intent": "ask_for_game", "expressed_emotion": "curious", "interaction_preference": "welcomes_humor", "suggested_mode": "ENGAGEMENT", "humor_allowed": True, "wants_engagement": True},
-            # 10. "Please stop speaking."
-            {"safety_level": "none"},
-            {"intent": "need_space", "expressed_emotion": "calm", "interaction_preference": "wants_space", "suggested_mode": "QUIET", "humor_allowed": False, "advice_allowed": False},
+            {"safety_level": "none", "intent": "greeting", "expressed_emotion": "neutral", "interaction_preference": "none", "suggested_mode": "NORMAL", "humor_allowed": False, "advice_allowed": False, "is_factual_question": False},
+            {"safety_level": "none", "intent": "casual_chat", "expressed_emotion": "neutral", "interaction_preference": "none", "suggested_mode": "NORMAL", "humor_allowed": False, "advice_allowed": False, "is_factual_question": False},
+            {"safety_level": "none", "intent": "share_distress", "expressed_emotion": "sad", "interaction_preference": "none", "suggested_mode": "COMFORT", "humor_allowed": False, "advice_allowed": False},
+            {"safety_level": "none", "intent": "share_distress", "expressed_emotion": "disappointed", "interaction_preference": "none", "suggested_mode": "COMFORT", "humor_allowed": False, "advice_allowed": False},
+            {"safety_level": "none", "intent": "vent", "expressed_emotion": "frustrated", "interaction_preference": "wants_to_vent", "suggested_mode": "LISTENING", "humor_allowed": False, "advice_allowed": False},
+            {"safety_level": "none", "intent": "ask_for_joke", "expressed_emotion": "open", "interaction_preference": "welcomes_humor", "suggested_mode": "PLAYFUL", "humor_allowed": True, "advice_allowed": False},
+            {"safety_level": "none", "intent": "factual_qa", "expressed_emotion": "curious", "interaction_preference": "none", "suggested_mode": "GUIDANCE", "humor_allowed": False, "advice_allowed": True, "is_factual_question": True},
+            {"safety_level": "none", "intent": "follow_up", "expressed_emotion": "curious", "interaction_preference": "none", "suggested_mode": "NORMAL", "humor_allowed": False, "advice_allowed": False},
+            {"safety_level": "none", "intent": "ask_for_game", "expressed_emotion": "curious", "interaction_preference": "welcomes_humor", "suggested_mode": "ENGAGEMENT", "humor_allowed": True, "wants_engagement": True},
+            {"safety_level": "none", "intent": "need_space", "expressed_emotion": "calm", "interaction_preference": "wants_space", "suggested_mode": "QUIET", "humor_allowed": False, "advice_allowed": False},
         ],
         text_responses=[
             "Hey! It's great to hear from you. How is your day unfolding?",
@@ -164,10 +144,8 @@ def test_all_ten_conversational_cases_and_context_window(repo, test_settings) ->
 def test_follow_up_context_exam_dbms(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
-            {"intent": "study_help", "expressed_emotion": "focused", "interaction_preference": "wants_advice", "suggested_mode": "GUIDANCE", "advice_allowed": True},
-            {"safety_level": "none"},
-            {"intent": "follow_up", "expressed_emotion": "focused", "interaction_preference": "wants_advice", "suggested_mode": "GUIDANCE", "advice_allowed": True, "is_factual_question": True},
+            {"safety_level": "none", "intent": "study_help", "expressed_emotion": "focused", "interaction_preference": "wants_advice", "suggested_mode": "GUIDANCE", "advice_allowed": True},
+            {"safety_level": "none", "intent": "follow_up", "expressed_emotion": "focused", "interaction_preference": "wants_advice", "suggested_mode": "GUIDANCE", "advice_allowed": True, "is_factual_question": True},
         ],
         text_responses=[
             "Good luck with prep! Which subject is your exam on tomorrow?",

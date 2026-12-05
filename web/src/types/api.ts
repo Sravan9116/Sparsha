@@ -18,9 +18,49 @@ export type GameType =
   | 'riddle'
   | 'joke'
   | 'word_game'
+  | 'word_chain'
+  | 'guess_the_word'
   | 'memory_challenge'
   | 'trivia'
   | 'quick_quiz';
+
+export interface ActiveGameState {
+  game_id: string;
+  session_id: string;
+  game_type: GameType | string;
+  title: string;
+  current_question: string;
+  options: string[];
+  hint?: string | null;
+  hint_revealed: boolean;
+  revealed: boolean;
+  expected_answer_revealed?: string | null;
+  explanation?: string | null;
+  score: number;
+  attempts: number;
+  difficulty: 'easy' | 'medium';
+  progress_current: number;
+  progress_total: number;
+  status: 'active' | 'completed' | 'exited';
+  used_words: string[];
+  last_feedback?: string | null;
+  game?: GamePayload | null;
+}
+
+export interface GameActionResponse {
+  reply: string;
+  mode: ModeType;
+  active_game: ActiveGameState;
+}
+
+export interface ResponseTimings {
+  db_read_ms: number;
+  nlu_safety_ms: number;
+  llm_ttfb_ms: number;
+  llm_generate_ms: number;
+  db_write_ms: number;
+  total_ms: number;
+}
 
 export interface QuizQuestion {
   q: string;
@@ -148,11 +188,13 @@ export interface ChatResponse {
   language_used?: Language;
   response_length?: ResponseLength;
   game?: GamePayload | null;
+  active_game?: ActiveGameState | null;
   suggested_task?: WellnessTaskPayload | null;
   safety_level: 'none' | 'moderate' | 'high';
   show_help_card: boolean;
   crisis_resources: CrisisResource[];
   stop_voice?: boolean;
+  timings?: ResponseTimings | null;
 }
 
 export interface SessionCreateResponse {
@@ -225,5 +267,6 @@ export interface ChatMessage {
   language_used?: Language;
   game?: GamePayload | null;
   suggested_task?: WellnessTaskPayload | null;
+  timings?: ResponseTimings | null;
   created_at: string;
 }

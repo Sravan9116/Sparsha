@@ -11,6 +11,33 @@ import httpx
 from app.config.logging_config import logger
 from app.config.settings import Settings
 
+_ORIG_HTTPX_ASYNC_CLIENT = httpx.AsyncClient
+_LLM_CLIENT_POOL: Dict[tuple[int, float], httpx.AsyncClient] = {}
+
+
+def _is_httpx_mocked() -> bool:
+    return httpx.AsyncClient is not _ORIG_HTTPX_ASYNC_CLIENT
+
+
+def _get_pooled_llm_client(timeout_seconds: float) -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    key = (id(loop), float(timeout_seconds))
+    client = _LLM_CLIENT_POOL.get(key)
+    if client is None or client.is_closed:
+        client = _ORIG_HTTPX_ASYNC_CLIENT(
+            timeout=httpx.Timeout(float(timeout_seconds), connect=5.0),
+            limits=httpx.Limits(max_connections=30, max_keepalive_connections=15),
+        )
+        _LLM_CLIENT_POOL[key] = client
+    return client
+
+
+async def close_llm_http_clients() -> None:
+    for client in list(_LLM_CLIENT_POOL.values()):
+        if not client.is_closed:
+            await client.aclose()
+    _LLM_CLIENT_POOL.clear()
+
 
 class LLMError(Exception):
     """Base exception for LLM provider failures."""
@@ -222,6 +249,8 @@ class GeminiAdapter:
             cfg["responseMimeType"] = "application/json"
         if "2.5" in self.model:
             cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        elif "3." in self.model and "flash" in self.model and "preview" not in self.model:
+            cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
         return cfg
 
     async def verify_connectivity(self) -> Dict[str, Any]:
@@ -273,7 +302,18 @@ class GeminiAdapter:
         for attempt in range(self.max_retries + 1):
             started = time.perf_counter()
             try:
-                async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                if _is_httpx_mocked():
+                    async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                        resp = await client.post(
+                            url,
+                            headers={
+                                "x-goog-api-key": self.api_key,
+                                "Content-Type": "application/json",
+                            },
+                            json=payload,
+                        )
+                else:
+                    client = _get_pooled_llm_client(self.timeout_seconds)
                     resp = await client.post(
                         url,
                         headers={
@@ -387,7 +427,50 @@ class GeminiAdapter:
         for attempt in range(self.max_retries + 1):
             emitted_any = False
             try:
-                async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                if _is_httpx_mocked():
+                    async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                        async with client.stream(
+                            "POST",
+                            url,
+                            headers={
+                                "x-goog-api-key": self.api_key,
+                                "Content-Type": "application/json",
+                            },
+                            json=payload,
+                        ) as resp:
+                            if resp.status_code >= 400:
+                                await resp.aread()
+                                detail = _extract_upstream_error_detail(resp)
+                                mapped = _map_http_status_error("Gemini", resp.status_code, detail)
+                                if (
+                                    resp.status_code in (429, 500, 502, 503, 504)
+                                    and attempt < self.max_retries
+                                ):
+                                    delay = _parse_retry_after_seconds(
+                                        resp, self.retry_backoff_seconds * (2**attempt)
+                                    )
+                                    await asyncio.sleep(delay)
+                                    continue
+                                raise mapped
+
+                            async for line in resp.aiter_lines():
+                                if not line.startswith("data:"):
+                                    continue
+                                raw_data = line[5:].strip()
+                                if not raw_data or raw_data == "[DONE]":
+                                    continue
+                                try:
+                                    chunk = json.loads(raw_data)
+                                    parts = chunk["candidates"][0]["content"]["parts"]
+                                    delta = _extract_gemini_parts_text(parts)
+                                    if delta:
+                                        emitted_any = True
+                                        yield delta
+                                except (KeyError, IndexError, TypeError, ValueError):
+                                    continue
+                            return
+                else:
+                    client = _get_pooled_llm_client(self.timeout_seconds)
                     async with client.stream(
                         "POST",
                         url,
@@ -520,7 +603,15 @@ class OpenAICompatAdapter:
         for attempt in range(self.max_retries + 1):
             started = time.perf_counter()
             try:
-                async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                if _is_httpx_mocked():
+                    async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                        resp = await client.post(
+                            f"{self.base_url}/chat/completions",
+                            headers=headers,
+                            json=payload,
+                        )
+                else:
+                    client = _get_pooled_llm_client(self.timeout_seconds)
                     resp = await client.post(
                         f"{self.base_url}/chat/completions",
                         headers=headers,

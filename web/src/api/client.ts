@@ -1,5 +1,8 @@
+import { Capacitor } from '@capacitor/core';
 import type {
+  ActiveGameState,
   ChatResponse,
+  GameActionResponse,
   GamePayload,
   GameType,
   InsightsResponse,
@@ -19,9 +22,176 @@ import type {
   WellnessTasksListResponse,
 } from '../types/api';
 
-const API_BASE = (
-  (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'http://127.0.0.1:8000'
-).replace(/\/+$/, '');
+export const API_BASE_OVERRIDE_KEY = 'sparsha_api_base_override_v1';
+const DEFAULT_LAN_API_BASE = 'http://172.22.4.70:8000';
+const EMULATOR_API_BASE = 'http://10.0.2.2:8000';
+
+let runtimeResolvedBaseUrl: string | null = null;
+
+export function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '[::1]'
+    );
+  } catch {
+    return /localhost|127\.0\.0\.1/.test(rawUrl);
+  }
+}
+
+function isLikelyAndroidEmulator(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /generic|emulator|sdk_gphone|goldfish|ranchu|vbox/i.test(navigator.userAgent || '');
+}
+
+export function resolveApiBaseUrl(): string {
+  const isNative = Capacitor.isNativePlatform();
+  const isAndroid = isNative && Capacitor.getPlatform() === 'android';
+
+  try {
+    const override = window.localStorage.getItem(API_BASE_OVERRIDE_KEY)?.trim().replace(/\/+$/, '');
+    if (override && /^https?:\/\//i.test(override)) {
+      if (isNative && isLoopbackUrl(override)) {
+        window.localStorage.removeItem(API_BASE_OVERRIDE_KEY);
+      } else {
+        return override;
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+
+  const envUrl = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '')
+    .trim()
+    .replace(/\/+$/, '');
+
+  if (isNative) {
+    if (envUrl && !isLoopbackUrl(envUrl)) {
+      return isAndroid && isLikelyAndroidEmulator() ? EMULATOR_API_BASE : envUrl;
+    }
+    return isAndroid && isLikelyAndroidEmulator() ? EMULATOR_API_BASE : DEFAULT_LAN_API_BASE;
+  }
+
+  if (typeof window !== 'undefined') {
+    const pageHost = window.location.hostname;
+    if (pageHost && !isLoopbackUrl(`http://${pageHost}`) && (!envUrl || isLoopbackUrl(envUrl))) {
+      return `http://${pageHost}:8000`;
+    }
+  }
+
+  return envUrl || 'http://127.0.0.1:8000';
+}
+
+export function getApiBaseUrl(): string {
+  return (runtimeResolvedBaseUrl || resolveApiBaseUrl()).replace(/\/+$/, '');
+}
+
+export function getApiBaseOverride(): string {
+  try {
+    return window.localStorage.getItem(API_BASE_OVERRIDE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setApiBaseOverride(nextUrl: string | null): string {
+  const clean = (nextUrl || '').trim().replace(/\/+$/, '');
+  try {
+    if (!clean) {
+      window.localStorage.removeItem(API_BASE_OVERRIDE_KEY);
+    } else {
+      window.localStorage.setItem(API_BASE_OVERRIDE_KEY, clean);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  runtimeResolvedBaseUrl = null;
+  return getApiBaseUrl();
+}
+
+export interface ServerHealthProbeResult {
+  ok: boolean;
+  url: string;
+  latencyMs: number;
+  llmConfigured?: boolean;
+  llmModel?: string;
+  error?: string;
+}
+
+export async function probeServerHealth(
+  candidateUrl?: string,
+  timeoutMs = 4500
+): Promise<ServerHealthProbeResult> {
+  const target = (candidateUrl || getApiBaseUrl()).replace(/\/+$/, '');
+  const started = performance.now();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`${target}/api/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const latencyMs = Math.round(performance.now() - started);
+    if (!resp.ok) {
+      return {
+        ok: false,
+        url: target,
+        latencyMs,
+        error: `HTTP ${resp.status} from ${target}`,
+      };
+    }
+    const body = await resp.json();
+    return {
+      ok: true,
+      url: target,
+      latencyMs,
+      llmConfigured: Boolean(body?.llm_configured),
+      llmModel: body?.llm_model ? String(body.llm_model) : undefined,
+    };
+  } catch (err) {
+    const latencyMs = Math.round(performance.now() - started);
+    const reason =
+      err instanceof DOMException && err.name === 'AbortError'
+        ? `Timed out after ${timeoutMs}ms reaching ${target}`
+        : `Unable to reach ${target}`;
+    return { ok: false, url: target, latencyMs, error: reason };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function probeAndAutoSelectBaseUrl(): Promise<ServerHealthProbeResult> {
+  const primary = resolveApiBaseUrl();
+  const firstCheck = await probeServerHealth(primary, 3200);
+  if (firstCheck.ok) {
+    runtimeResolvedBaseUrl = primary;
+    return firstCheck;
+  }
+
+  const fallbacks: string[] = [];
+  if (Capacitor.isNativePlatform()) {
+    if (primary !== EMULATOR_API_BASE) fallbacks.push(EMULATOR_API_BASE);
+    if (primary !== DEFAULT_LAN_API_BASE) fallbacks.push(DEFAULT_LAN_API_BASE);
+  } else if (
+    typeof window !== 'undefined' &&
+    isLoopbackUrl(`http://${window.location.hostname}`) &&
+    !isLoopbackUrl(primary)
+  ) {
+    // Only on desktop localhost browser: fall back to 127.0.0.1 if LAN loopback blocked
+    fallbacks.push('http://127.0.0.1:8000');
+  }
+
+  for (const candidate of fallbacks) {
+    const res = await probeServerHealth(candidate, 2500);
+    if (res.ok) {
+      runtimeResolvedBaseUrl = candidate;
+      return res;
+    }
+  }
+  return firstCheck;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -93,10 +263,11 @@ export function friendlyApiError(err: unknown): {
       };
     }
     if (err.status === 0 || code === 'network_error') {
+      const targetUrl = getApiBaseUrl();
       return {
         message:
           err.message ||
-          'Unable to reach the Sparsha server right now. Check that the backend is running and tap Retry.',
+          `Unable to reach the Sparsha server at ${targetUrl}. Check Wi-Fi, server host 0.0.0.0:8000, and firewall, then tap Retry.`,
         errorCode: code || 'network_error',
         retryable: true,
       };
@@ -123,6 +294,10 @@ export function registerUnauthorizedHandler(handler: () => void): void {
   unauthorizedHandler = handler;
 }
 
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 async function apiRequest<T>(
   path: string,
   token: string | null,
@@ -134,46 +309,76 @@ async function apiRequest<T>(
     throw new ApiError('Please sign in or create an account to continue.', 401, 'auth_required');
   }
 
+  const method = (options.method || 'GET').toUpperCase();
+  const maxRetries = method === 'GET' ? 2 : 0;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
     ...((options.headers as Record<string, string>) || {}),
   };
 
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let lastErr: ApiError | null = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    const baseUrl = getApiBaseUrl();
 
-  try {
-    const resp = await fetch(`${API_BASE}${path}`, {
-      ...options,
-      headers,
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      let detail = `Request failed (${resp.status})`;
-      let errorCode = resp.headers.get('X-Sparsha-Error-Code') || undefined;
-      try {
-        const errBody = await resp.json();
-        if (errBody?.detail) detail = String(errBody.detail);
-        if (!errorCode && errBody?.error_code) errorCode = String(errBody.error_code);
-      } catch {
-        // ignore JSON parse error
+    try {
+      const resp = await fetch(`${baseUrl}${path}`, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        let detail = `Request failed (${resp.status})`;
+        let errorCode = resp.headers.get('X-Sparsha-Error-Code') || undefined;
+        try {
+          const errBody = await resp.json();
+          if (errBody?.detail) detail = String(errBody.detail);
+          if (!errorCode && errBody?.error_code) errorCode = String(errBody.error_code);
+        } catch {
+          // ignore JSON parse error
+        }
+        if (resp.status === 401) {
+          unauthorizedHandler?.();
+        }
+        const apiErr = new ApiError(detail, resp.status, errorCode);
+        if (attempt < maxRetries && [502, 503, 504].includes(resp.status)) {
+          lastErr = apiErr;
+          await waitMs(350 * 2 ** attempt);
+          continue;
+        }
+        throw apiErr;
       }
-      if (resp.status === 401) {
-        unauthorizedHandler?.();
+      return (await resp.json()) as T;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (attempt < maxRetries && [502, 503, 504].includes(err.status)) {
+          lastErr = err;
+          await waitMs(350 * 2 ** attempt);
+          continue;
+        }
+        throw err;
       }
-      throw new ApiError(detail, resp.status, errorCode);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new ApiError('The connection timed out. Please try again or use text mode.', 408, 'llm_timeout');
+      }
+      const netErr = new ApiError(
+        `Unable to reach the Sparsha server at ${baseUrl}.`,
+        0,
+        'network_error'
+      );
+      if (attempt < maxRetries) {
+        lastErr = netErr;
+        await waitMs(350 * 2 ** attempt);
+        continue;
+      }
+      throw netErr;
+    } finally {
+      window.clearTimeout(timer);
     }
-    return (await resp.json()) as T;
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError('The connection timed out. Please try again or use text mode.', 408, 'llm_timeout');
-    }
-    throw new ApiError('Unable to reach the Sparsha server right now.', 0, 'network_error');
-  } finally {
-    window.clearTimeout(timer);
   }
+  throw lastErr || new ApiError(`Unable to reach the Sparsha server at ${getApiBaseUrl()}.`, 0, 'network_error');
 }
 
 export interface TTSAudioResult {
@@ -185,6 +390,7 @@ export interface TTSAudioResult {
 }
 
 export interface StreamHandlers {
+  onStatus?: (status: { stage: 'sending' | 'understanding' | 'generating' }) => void;
   onMeta?: (meta: { mode: ModeType; language_used: Language; stop_voice: boolean }) => void;
   onDelta?: (delta: string) => void;
   onReplace?: (text: string) => void;
@@ -256,8 +462,10 @@ export const sparshaApi = {
     }
 
     let resp: Response;
+    const baseUrl = getApiBaseUrl();
+    handlers.onStatus?.({ stage: 'sending' });
     try {
-      resp = await fetch(`${API_BASE}/api/chat/stream`, {
+      resp = await fetch(`${baseUrl}/api/chat/stream`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -268,7 +476,11 @@ export const sparshaApi = {
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
-      throw new ApiError('Unable to reach the Sparsha server right now.', 0, 'network_error');
+      throw new ApiError(
+        `Unable to reach the Sparsha server at ${baseUrl}.`,
+        0,
+        'network_error'
+      );
     }
 
     if (!resp.ok) {
@@ -312,7 +524,12 @@ export const sparshaApi = {
       }
       if (dataLines.length === 0) return;
       const parsed = JSON.parse(dataLines.join('\n'));
-      if (eventName === 'meta') {
+      if (eventName === 'status') {
+        const st = String(parsed.stage || '');
+        if (st === 'understanding' || st === 'generating' || st === 'sending') {
+          handlers.onStatus?.({ stage: st });
+        }
+      } else if (eventName === 'meta') {
         handlers.onMeta?.(parsed);
       } else if (eventName === 'delta') {
         handlers.onDelta?.(String(parsed.text || ''));
@@ -396,7 +613,8 @@ export const sparshaApi = {
     }),
 
   listTtsVoices: async (): Promise<TTSVoiceCatalogResponse> => {
-    const resp = await fetch(`${API_BASE}/api/tts/voices`);
+    const baseUrl = getApiBaseUrl();
+    const resp = await fetch(`${baseUrl}/api/tts/voices`);
     if (!resp.ok) throw new ApiError('Could not load voice catalog.', resp.status);
     return (await resp.json()) as TTSVoiceCatalogResponse;
   },
@@ -405,12 +623,19 @@ export const sparshaApi = {
     payload: { voice_id: string; language: Language; speed: number },
     signal?: AbortSignal
   ): Promise<TTSAudioResult> => {
-    const resp = await fetch(`${API_BASE}/api/tts/preview`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal,
-    });
+    const baseUrl = getApiBaseUrl();
+    let resp: Response;
+    try {
+      resp = await fetch(`${baseUrl}/api/tts/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      throw new ApiError(`Unable to reach ${baseUrl} for voice preview.`, 0, 'network_error');
+    }
     if (!resp.ok) {
       throw new ApiError(`Voice preview failed (${resp.status})`, resp.status);
     }
@@ -432,15 +657,22 @@ export const sparshaApi = {
     if (!token) {
       throw new ApiError(PROTECTED_AUTH_ERR, 401);
     }
-    const resp = await fetch(`${API_BASE}/api/tts/speak`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-      signal,
-    });
+    const baseUrl = getApiBaseUrl();
+    let resp: Response;
+    try {
+      resp = await fetch(`${baseUrl}/api/tts/speak`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      throw new ApiError(`Unable to reach ${baseUrl} for speech synthesis.`, 0, 'network_error');
+    }
     if (!resp.ok) {
       if (resp.status === 401) unauthorizedHandler?.();
       throw new ApiError(`TTS synthesis failed (${resp.status})`, resp.status);
@@ -479,17 +711,54 @@ export const sparshaApi = {
       body: JSON.stringify(payload),
     }),
 
+  getSessionGameState: (token: string | null, sessionId: string) =>
+    apiRequest<ActiveGameState | null>(`/api/session/${sessionId}/game`, token),
+
+  startSessionGame: (
+    token: string | null,
+    sessionId: string,
+    payload: { game_type?: GameType; language: Language; difficulty?: 'easy' | 'medium' }
+  ) =>
+    apiRequest<GameActionResponse>(`/api/session/${sessionId}/game/start`, token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  sendGameAction: (
+    token: string | null,
+    sessionId: string,
+    payload: {
+      action: 'answer' | 'hint' | 'next' | 'restart' | 'exit' | 'reveal';
+      answer?: string;
+      language?: Language;
+    }
+  ) =>
+    apiRequest<GameActionResponse>(`/api/session/${sessionId}/game/action`, token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  transcribeSpeech: (
+    token: string | null,
+    payload: { audio_base64: string; mime_type: string; language: LanguageMode }
+  ) =>
+    apiRequest<{ transcript: string; provider: string }>('/api/speech/transcribe', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }, 15000),
+
   checkLlmHealth: async (): Promise<{
     ok: boolean;
     provider: string;
     model: string;
     sample?: string;
   }> => {
+    const baseUrl = getApiBaseUrl();
     let resp: Response;
     try {
-      resp = await fetch(`${API_BASE}/api/health/llm`);
+      resp = await fetch(`${baseUrl}/api/health/llm`);
     } catch {
-      throw new ApiError('Unable to reach the Sparsha server right now.', 0, 'network_error');
+      throw new ApiError(`Unable to reach the Sparsha server at ${baseUrl}.`, 0, 'network_error');
     }
     if (!resp.ok) {
       let detail = `AI provider check failed (${resp.status})`;

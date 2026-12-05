@@ -144,10 +144,8 @@ async def test_gemini_adapter_maps_400_api_key_not_valid_to_auth_error(monkeypat
 def test_session_isolation_across_new_conversations(repo, test_settings) -> None:
     llm = FakeLLMProvider(
         json_responses=[
-            {"safety_level": "none"},
-            {"intent": "share", "suggested_mode": "LISTENING", "interaction_preference": "wants_to_vent"},
-            {"safety_level": "none"},
-            {"intent": "greeting", "suggested_mode": "NORMAL", "interaction_preference": "none"},
+            {"safety_level": "none", "intent": "share", "suggested_mode": "LISTENING", "interaction_preference": "wants_to_vent"},
+            {"safety_level": "none", "intent": "greeting", "suggested_mode": "NORMAL", "interaction_preference": "none"},
         ],
         text_responses=[
             "I hear you about that tough presentation.",
